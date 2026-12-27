@@ -1,0 +1,21 @@
+[package]
+name = "unofficial-whatsapp-api"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/LQ13ofc/unofficial-whatsapp-api"
+rust-version = "1.95"
+description = "Unofficial WhatsApp API without a browser: messages, groups and calls over a local socket"
+
+[dependencies]
+whatsapp-rust = { version = "0.9", default-features = false, features = ["ring", "sqlite-storage-bundled", "tokio-transport", "ureq-client", "tokio-runtime", "voip"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "process", "signal", "sync", "time"] }
+base64 = "0.22"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
