@@ -28,6 +28,8 @@ Cada sistema tem três arquivos:
 | `-ffmpeg` | usa os instalados no PC |
 | `-full` | já vêm dentro (é bem maior; eles são GPL, ver `FFMPEG-LICENSE.txt`) |
 
+O `-full` só existe onde há um executável que pode ser distribuído.
+
 Os arquivos não são assinados. Se o Windows avisar: **Mais informações › Executar assim mesmo**. No macOS: `xattr -d com.apple.quarantine unofficial-whatsapp-api`.
 
 ## Comandos

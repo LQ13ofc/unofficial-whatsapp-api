@@ -21,6 +21,17 @@ windows-x86_64)
     7z e -y all.zip '*/bin/ffmpeg.exe' '*/bin/ffplay.exe' >/dev/null
     ffmpeg=ffmpeg.exe
     ;;
+linux-*)
+    # FFmpeg-Builds of BtbN: GPL, and with nothing that forbids giving it to others.
+    case "$2" in *-arm64) name=ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz ;; *) name=ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz ;; esac
+    base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+    curl -fsSL --retry 5 --retry-all-errors -o "$name" "$base/$name"
+    want=$(curl -fsSL --retry 5 --retry-all-errors "$base/checksums.sha256" | awk -v n="$name" '$2 == n { print $1 }')
+    [ "$(sum "$name")" = "$want" ] || { echo "$name is not what was published" >&2; exit 1; }
+    echo "$base/$name $want" >>FROM.txt
+    tar -xJf "$name" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffplay' || tar -xJf "$name" --strip-components=2 --wildcards '*/bin/ffmpeg'
+    ffmpeg=ffmpeg
+    ;;
 *)
     os=${2%-*}
     case "$2" in *-arm64) arch=arm64 ;; *) arch=amd64 ;; esac
@@ -36,11 +47,13 @@ esac
 "./$ffmpeg" -version >VERSION.txt
 # A build marked nonfree may not be given to others.
 if grep -q -- --enable-nonfree VERSION.txt; then
-    echo "this ffmpeg may not be distributed" >&2
-    exit 1
+    # Not a failure: this system goes without the "-full" file.
+    echo "::warning::the ffmpeg for $2 may not be distributed: no -full file for it"
+    rm -f ffmpeg ffplay ffmpeg.exe ffplay.exe
+    exit 0
 fi
 {
-    echo "This program carries ffmpeg and ffplay inside it. They are not part of it and are not under its license:"
+    echo "This program carries ffmpeg, and ffplay when one was published for this system. They are not part of it and are not under its license:"
     echo "FFmpeg (https://ffmpeg.org), under the GNU General Public License, version 3 or later"
     echo "(https://www.gnu.org/licenses/gpl-3.0.txt). Source: https://ffmpeg.org/download.html and the pages of who built them."
     echo

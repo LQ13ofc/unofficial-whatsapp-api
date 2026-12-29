@@ -28,6 +28,8 @@ Each system has three files:
 | `-ffmpeg` | uses the ones installed in the PC |
 | `-full` | carried inside (much larger; they are GPL, see `FFMPEG-LICENSE.txt`) |
 
+`-full` exists only where there is a program that may be distributed.
+
 The file is not signed. If Windows warns: **More info › Run anyway**. On macOS: `xattr -d com.apple.quarantine unofficial-whatsapp-api`.
 
 ## Commands
