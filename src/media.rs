@@ -384,7 +384,7 @@ async fn ffmpeg(from: &Path, args: &[&str]) -> Option<Vec<u8>> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     // A file, and not a pipe: MP4 has its index written at the end and then moved to the beginning.
     let made = std::env::temp_dir().join(format!("unofficial-whatsapp-api-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
-    let run = tokio::process::Command::new("ffmpeg").args(["-nostdin", "-y", "-v", "error", "-i"]).arg(from).args(args).arg(&made).kill_on_drop(true).status();
+    let run = tokio::process::Command::new(crate::tools::ffmpeg()).args(["-nostdin", "-y", "-v", "error", "-i"]).arg(from).args(args).arg(&made).kill_on_drop(true).status();
     let ended = tokio::time::timeout(std::time::Duration::from_secs(600), run).await;
     let bytes = std::fs::read(&made).ok().filter(|b| !b.is_empty());
     let _ = std::fs::remove_file(&made);

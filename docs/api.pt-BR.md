@@ -28,7 +28,7 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 
 ## Som e vídeo de uma ligação
 
-O programa toca a voz no microfone e na caixa de som do PC. Com `"raw": true` em `call` ou `answer`, não usa nenhum dos dois: o som passa por aqui, e quem usa a API decide de onde vem e para onde vai. O vídeo passa sempre por aqui; no programa montado com ffmpeg, só com `"raw": true`.
+O programa toca a voz no microfone e na caixa de som do PC. Com `"raw": true` em `call` ou `answer`, não usa nenhum dos dois: o som passa por aqui, e quem usa a API decide de onde vem e para onde vai. O vídeo passa sempre por aqui; a câmera (com ffmpeg) e a janela (com ffplay) do PC tomam o lugar dele, menos com `"raw": true`.
 
 | Endereço | O que leva |
 | --- | --- |
@@ -141,7 +141,7 @@ Som: PCM de 16 bits, little-endian, 16000 Hz, um canal. Vídeo: H.264 em Annex B
 
 | Pedido | Campos | O que faz | Resposta |
 | --- | --- | --- | --- |
-| `help` |  | Esta lista e a versão | `version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`) |
+| `help` |  | Esta lista e a versão | `version`, `ffmpeg` and `ffplay` (built with each), `ops` (`op`, `fields`, `does`, `answers`) |
 | `status` | `image?` | Estado da conexão, código do QR, não lidas e ligação em curso | `status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering` |
 | `events` |  | Mantém a linha aberta e dá cada aviso na hora | One event per line |
 | `changes` | `since` | Avisos depois de um número. `lost`: leia as listas de novo | `last`, `lost`, `events` |
@@ -282,7 +282,7 @@ Som: PCM de 16 bits, little-endian, 16000 Hz, um canal. Vídeo: H.264 em Annex B
 | `answer` | `video?`, `raw?` | Atende | The same as `status` |
 | `hangup` |  | Desliga ou recusa |  |
 | `microphone` | `on` | Liga ou cala o microfone | The same as `status` |
-| `video` | `on`, `raw?` | Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, pela câmera e por uma janela | The same as `status` |
+| `video` | `on`, `raw?` | Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, a câmera do PC; com ffplay, uma janela | The same as `status` |
 | `camera` | `on`, `device?` | Só com ffmpeg: mostra a câmera ou uma imagem escura. device: /dev/video0 | The same as `status` |
 | `invite` | `chat` | Chama mais alguém para a ligação |  |
 | `hand` | `on` | Levanta a mão numa ligação em grupo |  |

@@ -1,7 +1,7 @@
 //! What can be asked. `help` answers with the table below, so that a screen or a site can be built from it.
 
 use crate::{Answer, App, CALLS, Call, Problem, STATUS, bad, failed, is_group, lang, login, media, now, pack, raw, sound, unpack};
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", feature = "ffplay"))]
 use crate::video;
 use base64::Engine;
 use serde_json::{Value, json};
@@ -35,7 +35,7 @@ const fn op(name: &'static str, fields: &'static str, portuguese: &'static str, 
 
 pub const OPS: &[Op] = &[
     op("help", "", "Esta lista e a versão",
-        "This list and the version", "`version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`)"),
+        "This list and the version", "`version`, `ffmpeg` and `ffplay` (built with each), `ops` (`op`, `fields`, `does`, `answers`)"),
     op("status", "image?", "Estado da conexão, código do QR, não lidas e ligação em curso",
         "State of the connection, unread messages and the open call", "`status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering`"),
     op("events", "", "Mantém a linha aberta e dá cada aviso na hora",
@@ -206,8 +206,8 @@ pub const OPS: &[Op] = &[
         "Ends or refuses the call", ""),
     op("microphone", "on", "Liga ou cala o microfone",
         "Turns the microphone on or off", "The same as `status`"),
-    op("video", "on, raw?", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, pela câmera e por uma janela",
-        "Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, by the camera and a window", "The same as `status`"),
+    op("video", "on, raw?", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, a câmera do PC; com ffplay, uma janela",
+        "Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, the camera of the PC; with ffplay, a window", "The same as `status`"),
     op("camera", "on, device?", "Só com ffmpeg: mostra a câmera ou uma imagem escura. device: /dev/video0",
         "Only with ffmpeg: shows the camera, or a dark picture. device: /dev/video0", "The same as `status`"),
     op("invite", "chat", "Chama mais alguém para a ligação",
@@ -496,18 +496,26 @@ type Started = Result<CallHandle, Problem>;
 
 type Ends = (whatsapp_rust::async_channel::Receiver<Vec<u8>>, whatsapp_rust::async_channel::Sender<wacore::voip_control::VideoFrame>);
 
-/// Where the picture of a call comes from and goes to: a camera and a window, or `/call/video`.
-#[cfg_attr(not(feature = "ffmpeg"), allow(unused_variables))]
+/// Where the picture of a call comes from and goes to. Each side is the camera or the window of the PC, when this
+/// program has what opens it, or else `/call/video`.
+#[cfg_attr(not(any(feature = "ffmpeg", feature = "ffplay")), allow(unused_variables))]
 fn picture(app: &App, raw: bool) -> Ends {
+    #[allow(unused_mut)]
+    let (mut camera, mut screen) = (None, None);
     #[cfg(feature = "ffmpeg")]
     if !raw {
         let _ = app.camera.send(video::camera());
-        match video::open(app.camera.subscribe()) {
-            Ok(ends) => return ends,
-            Err(e) => eprintln!("no ffmpeg or ffplay here, and the picture goes by /call/video: {e}"),
-        }
+        camera = video::pictures(app.camera.subscribe()).inspect_err(|e| eprintln!("no ffmpeg, and the picture is taken by /call/video: {e}")).ok();
     }
-    raw::picture(&mut app.state().given, &app.seen)
+    #[cfg(feature = "ffplay")]
+    if !raw {
+        screen = video::window().inspect_err(|e| eprintln!("no ffplay, and the picture is given by /call/video: {e}")).ok();
+    }
+    let mut state = app.state();
+    if camera.is_some() {
+        state.given.picture = None;
+    }
+    (camera.unwrap_or_else(|| raw::camera(&mut state.given)), screen.unwrap_or_else(|| raw::screen(&app.seen)))
 }
 
 /// Starts any of the kinds of call with its sound and, when asked, its picture.
@@ -567,7 +575,7 @@ pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
         "help" => {
             let portuguese = lang::wants_portuguese(ask);
             let ops: Vec<_> = OPS.iter().map(|o| json!({"op": o.name, "fields": o.fields, "does": if portuguese { o.portuguese } else { o.english }, "answers": o.answers})).collect();
-            return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ffmpeg": cfg!(feature = "ffmpeg"), "ops": ops}));
+            return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ffmpeg": cfg!(feature = "ffmpeg"), "ffplay": cfg!(feature = "ffplay"), "ops": ops}));
         }
         "status" => return Ok(status(app, ask["image"] == true)),
         "login" => {

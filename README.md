@@ -84,14 +84,21 @@ With Rust 1.95, a C compiler and `cmake`:
 cargo install --locked --git https://github.com/LQ13ofc/unofficial-whatsapp-api
 ```
 
-This gives the pure program, the same as the releases. With `--features ffmpeg` at the end, it uses the `ffmpeg` and `ffplay` of the PC:
+This gives the pure program, the same as the releases. `ffmpeg` and `ffplay` are optional, and each has three choices:
 
-| | Pure | With ffmpeg |
-| --- | --- | --- |
-| MP4 video with H.264 | goes as a video, without a small picture | goes as a video, with a small picture |
-| Other videos and moving GIFs | go as a document | are converted and go as a video |
-| Video calls | the picture goes by `/call/video` | its own camera (on Linux) and window; `"raw": true` uses `/call/video` |
+| | How to build |
+| --- | --- |
+| Not used | as above |
+| Use the one of the PC | `--features ffmpeg,ffplay` |
+| Carried inside the file | the same, with `EMBED_FFMPEG=/path/ffmpeg` and `EMBED_FFPLAY=/path/ffplay` before the command |
 
-If the PC has no `ffmpeg`, this one also works like the pure one.
+You may ask for only one of them. To carry them inside, use static programs (that need nothing else). Who gives the result to others also follows their license.
+
+| | What changes |
+| --- | --- |
+| `ffmpeg` | other videos and moving GIFs are converted, videos get a small picture, and a call uses the camera (on Linux) |
+| `ffplay` | a video call opens in a window |
+
+Without them, or with `"raw": true`, the picture of a call goes by `/call/video`, and other videos go as documents.
 
 The protocol is by [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). License [MIT](LICENSE). WhatsApp is a trademark of Meta Platforms, Inc.

@@ -1,15 +1,26 @@
-//! The picture of a call: ffmpeg brings the camera and ffplay shows the other side. Nothing runs outside a video call.
+//! The picture of a call with the devices of the PC: ffmpeg brings the camera and ffplay shows the other side. Nothing runs outside a video call.
 
+use crate::tools;
 use std::process::Stdio;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
-use tokio::sync::watch;
-use whatsapp_rust::async_channel::{Receiver, Sender, bounded};
+#[cfg(feature = "ffmpeg")]
+use tokio::io::AsyncReadExt;
+#[cfg(feature = "ffplay")]
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+#[cfg(feature = "ffmpeg")]
+use tokio::{process::Child, sync::watch};
+#[cfg(feature = "ffmpeg")]
+use whatsapp_rust::async_channel::Receiver;
+#[cfg(feature = "ffplay")]
+use whatsapp_rust::async_channel::Sender;
+use whatsapp_rust::async_channel::bounded;
+#[cfg(feature = "ffplay")]
 use whatsapp_rust::wacore::voip_control::VideoFrame;
 
 /// Frames that may wait: more would be seen as delay.
 const WAITING: usize = 8;
 
+#[cfg(feature = "ffmpeg")]
 /// Cuts a stream of H.264 into pictures. Each begins with the delimiter (type 9) that the encoder was asked for.
 fn next_picture(stream: &mut Vec<u8>) -> Option<Vec<u8>> {
     let starts = |at: usize| stream[at..].starts_with(&[0, 0, 0, 1]) && stream[at + 4] & 0x1f == 9;
@@ -18,6 +29,7 @@ fn next_picture(stream: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(std::mem::replace(stream, rest))
 }
 
+#[cfg(feature = "ffmpeg")]
 /// The first camera of this PC.
 // shortcut: only found on Linux; the others show a dark picture until the names dshow and avfoundation use are listed here
 pub fn camera() -> Option<String> {
@@ -25,9 +37,10 @@ pub fn camera() -> Option<String> {
     std::fs::File::open(device).is_ok().then(|| device.to_string())
 }
 
+#[cfg(feature = "ffmpeg")]
 /// `from` is a camera, or None for a dark picture: the other side sees that there is somebody, and the person goes on seeing them.
 fn film(from: Option<&str>) -> std::io::Result<Child> {
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(tools::ffmpeg());
     command.args(["-nostdin", "-v", "error"]);
     match from {
         Some(device) => command.args(["-f", "v4l2", "-framerate", "24", "-video_size", "640x480", "-i", device]),
@@ -39,8 +52,9 @@ fn film(from: Option<&str>) -> std::io::Result<Child> {
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()
 }
 
+#[cfg(feature = "ffmpeg")]
 /// What this side shows. Each change of `wanted` starts a new film, which begins with a whole picture.
-fn pictures(mut wanted: watch::Receiver<Option<String>>) -> std::io::Result<Receiver<Vec<u8>>> {
+pub fn pictures(mut wanted: watch::Receiver<Option<String>>) -> std::io::Result<Receiver<Vec<u8>>> {
     let (seen, camera) = bounded::<Vec<u8>>(WAITING);
     let mut running = film(wanted.borrow_and_update().as_deref())?;
     tokio::spawn(async move {
@@ -74,13 +88,14 @@ fn pictures(mut wanted: watch::Receiver<Option<String>>) -> std::io::Result<Rece
     Ok(camera)
 }
 
-pub fn open(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receiver<Vec<u8>>, Sender<VideoFrame>)> {
+/// A window that shows the other side.
+#[cfg(feature = "ffplay")]
+pub fn window() -> std::io::Result<Sender<VideoFrame>> {
     let (screen, received) = bounded::<VideoFrame>(WAITING);
-    let mut show = Command::new("ffplay")
+    let mut show = Command::new(tools::ffplay())
         .args(["-v", "error", "-f", "h264", "-fflags", "nobuffer", "-flags", "low_delay", "-window_title", "WhatsApp", "-i", "pipe:0"])
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
     let mut input = show.stdin.take().expect("piped");
-    let camera = pictures(wanted)?;
     tokio::spawn(async move {
         let _show = show;
         while let Ok(frame) = received.recv().await {
@@ -90,10 +105,10 @@ pub fn open(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receive
             }
         }
     });
-    Ok((camera, screen))
+    Ok(screen)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ffmpeg"))]
 mod tests {
     #[test]
     fn cuts_at_each_picture() {
@@ -109,7 +124,7 @@ mod tests {
     /// No camera is opened here: a device that does not exist stands for one that was taken out.
     #[test]
     fn the_film_goes_on_without_the_camera() {
-        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+        if std::process::Command::new(crate::tools::ffmpeg()).arg("-version").output().is_err() {
             return eprintln!("no ffmpeg here");
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

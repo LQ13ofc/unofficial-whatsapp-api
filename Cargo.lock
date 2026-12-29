@@ -3254,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "unofficial-whatsapp-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "cpal",

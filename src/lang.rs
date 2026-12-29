@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn every_message_has_its_english() {
-        for source in [include_str!("ops.rs"), include_str!("media.rs"), include_str!("main.rs"), include_str!("login.rs"), include_str!("http.rs"), include_str!("sound.rs"), include_str!("raw.rs")] {
+        for source in [include_str!("ops.rs"), include_str!("media.rs"), include_str!("main.rs"), include_str!("login.rs"), include_str!("http.rs"), include_str!("sound.rs"), include_str!("raw.rs"), include_str!("video.rs")] {
             let source = source.split("#[cfg(test)]").next().unwrap();
             for mark in ["bad(\"", "\", \"", "failed(\""] {
                 for (at, _) in source.match_indices(mark) {

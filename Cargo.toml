@@ -1,6 +1,6 @@
 [package]
 name = "unofficial-whatsapp-api"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/LQ13ofc/unofficial-whatsapp-api"
@@ -10,8 +10,11 @@ readme = "README.md"
 keywords = ["whatsapp", "mcp", "api", "bot"]
 
 [features]
-# Uses the `ffmpeg` and `ffplay` programs of the PC, when they are there: converts videos, makes their small picture, and opens the camera and a window in a call.
+# Each is left out, or used from the PC, or carried inside with EMBED_FFMPEG and EMBED_FFPLAY (see build.rs).
+# ffmpeg: converts videos, makes their small picture, and films the camera in a call.
 ffmpeg = []
+# ffplay: shows the other side of a video call in a window.
+ffplay = []
 
 [dependencies]
 whatsapp-rust = { version = "0.9", default-features = false, features = ["ring", "sqlite-storage-bundled", "tokio-transport", "ureq-client", "tokio-runtime", "voip"] }

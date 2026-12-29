@@ -10,7 +10,8 @@ mod ops;
 mod raw;
 mod sound;
 mod store;
-#[cfg(feature = "ffmpeg")]
+mod tools;
+#[cfg(any(feature = "ffmpeg", feature = "ffplay"))]
 mod video;
 
 use serde_json::{Value, json};
@@ -1061,6 +1062,7 @@ async fn stopped() {
 
 async fn run(folder: &Path, open: Open) -> Result<(), Failed> {
     make_folder(folder)?;
+    tools::set_folder(folder);
     // Two at once would throw each other out of the account.
     let lock = std::fs::File::create(folder.join("lock"))?;
     if lock.try_lock().is_err() {

@@ -51,12 +51,18 @@ pub fn sound(given: &mut In, out: &Out) -> (Receiver<Vec<i16>>, Sender<Vec<i16>>
     (microphone, speaker)
 }
 
-pub fn picture(given: &mut In, out: &Out) -> (Receiver<Vec<u8>>, Sender<VideoFrame>) {
+/// What this side shows, given by `/call/video`.
+pub fn camera(given: &mut In) -> Receiver<Vec<u8>> {
     let (give, camera) = bounded(WAITING);
-    let (screen, seen) = bounded::<VideoFrame>(WAITING);
     given.picture = Some(give);
+    camera
+}
+
+/// What the other side shows, read by `/call/video`.
+pub fn screen(out: &Out) -> Sender<VideoFrame> {
+    let (screen, seen) = bounded::<VideoFrame>(WAITING);
     hand_on(seen, out.clone(), |frame| frame.data);
-    (camera, screen)
+    screen
 }
 
 /// Takes the first whole picture out of a stream of H.264: up to where the next one begins.
@@ -163,7 +169,7 @@ mod tests {
             speaker.send(vec![1, -2]).await.unwrap();
             assert_eq!(*listener.recv().await.unwrap(), [1, 0, 254, 255]);
 
-            let (camera, _screen) = picture(&mut given, &out);
+            let camera = camera(&mut given);
             let mut pour = Pour::new(&given, false).unwrap();
             pour.give(&[0, 0, 0, 1, 0x65, 0x88]).await.unwrap();
             pour.end().await.unwrap();

@@ -28,7 +28,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 
 ## Sound and picture of a call
 
-The program uses the microphone and the speaker of the PC. With `"raw": true` in `call` or `answer`, it uses neither: the sound goes through here, and who uses the API decides where it comes from and where it goes. The picture always goes through here; in the program built with ffmpeg, only with `"raw": true`.
+The program uses the microphone and the speaker of the PC. With `"raw": true` in `call` or `answer`, it uses neither: the sound goes through here, and who uses the API decides where it comes from and where it goes. The picture always goes through here; the camera (with ffmpeg) and the window (with ffplay) of the PC take its place, except with `"raw": true`.
 
 | Address | What it carries |
 | --- | --- |
@@ -141,7 +141,7 @@ Sound: PCM of 16 bits, little-endian, 16000 Hz, one channel. Picture: H.264 in A
 
 | Operation | Fields | What it does | Answer |
 | --- | --- | --- | --- |
-| `help` |  | This list and the version | `version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`) |
+| `help` |  | This list and the version | `version`, `ffmpeg` and `ffplay` (built with each), `ops` (`op`, `fields`, `does`, `answers`) |
 | `status` | `image?` | State of the connection, unread messages and the open call | `status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering` |
 | `events` |  | Keeps the line open and gives each event as it happens | One event per line |
 | `changes` | `since` | Events after a number, for who cannot keep a line open. With lost, read the lists again | `last`, `lost`, `events` |
@@ -282,7 +282,7 @@ Sound: PCM of 16 bits, little-endian, 16000 Hz, one channel. Picture: H.264 in A
 | `answer` | `video?`, `raw?` | Answers the call | The same as `status` |
 | `hangup` |  | Ends or refuses the call |  |
 | `microphone` | `on` | Turns the microphone on or off | The same as `status` |
-| `video` | `on`, `raw?` | Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, by the camera and a window | The same as `status` |
+| `video` | `on`, `raw?` | Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, the camera of the PC; with ffplay, a window | The same as `status` |
 | `camera` | `on`, `device?` | Only with ffmpeg: shows the camera, or a dark picture. device: /dev/video0 | The same as `status` |
 | `invite` | `chat` | Calls one more person into the call |  |
 | `hand` | `on` | Raises your hand in a group call |  |
