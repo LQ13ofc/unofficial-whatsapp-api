@@ -1,11 +1,9 @@
 //! Files of a message: what is received is kept in a folder, and what is sent is made ready for a phone.
-//! Pictures and sounds need nothing else. Only a video that is not MP4 with H.264 needs `ffmpeg`.
+//! All of it is done here, with no other program; built with `ffmpeg`, videos are made better.
 
 use crate::{Answer, Problem, bad, failed};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use tokio::process::Command;
 use whatsapp_rust::download::{ClientDownloadError, DownloadLimits, MediaType};
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::{MediaReuploadRequest, MessageRef};
@@ -113,17 +111,6 @@ pub async fn download(client: &Client, folder: &Path, target: &MessageRef<'_>, m
     }
     bring!(image_message, video_message, audio_message, sticker_message, document_message);
     Err(bad("Esta mensagem não tem arquivo"))
-}
-
-async fn ffmpeg(from: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    static NUMBER: AtomicU32 = AtomicU32::new(0);
-    // A file, and not a pipe: MP4 has its index written at the end and then moved to the beginning.
-    let made = std::env::temp_dir().join(format!("unofficial-whatsapp-api-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
-    let run = Command::new("ffmpeg").args(["-nostdin", "-y", "-v", "error", "-i"]).arg(from).args(args).arg(&made).kill_on_drop(true).status();
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), run).await;
-    let bytes = std::fs::read(&made).ok().filter(|b| !b.is_empty());
-    let _ = std::fs::remove_file(&made);
-    if matches!(ended, Ok(Ok(status)) if status.success()) { bytes } else { None }
 }
 
 /// Changes the rate of a sound, one sample at a time: going down, each is the mean of those it stands for; going up, it lies between two.
@@ -374,33 +361,41 @@ async fn ready(path: &Path, kind: &str) -> Result<Ready, Problem> {
     // Opening a large picture or sound takes a moment: the other requests do not wait for it.
     let (owned, name) = (path.to_path_buf(), end.clone());
     let made = tokio::task::spawn_blocking(move || prepare(&owned, kind, &name)).await.map_err(failed)??;
-    let Some(mut made) = made else {
-        // A video no phone plays, or a moving GIF.
-        let bytes = ffmpeg(path, &["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-vf", "scale='trunc(min(1280,iw)/2)*2':-2", "-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"]).await;
-        let Some(bytes) = bytes else {
-            let there = Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).status().await.is_ok();
-            return Err(bad(if there { "O ffmpeg não conseguiu preparar este vídeo" } else { "Este vídeo não é MP4 com H.264, o que os celulares abrem. Converta antes, ou instale o ffmpeg" }));
-        };
-        let (width, height, seconds) = mp4(&bytes).unwrap_or_default();
-        return Ok(Ready { kind, bytes, media: MediaType::Video, mime: "video/mp4", width, height, seconds, thumbnail: frame(path).await });
-    };
-    if made.media == MediaType::Video {
-        made.thumbnail = frame(path).await;
-    }
+    #[cfg(feature = "ffmpeg")]
+    let made = if matches!(kind, "video" | "gif") { better(path, kind, made).await } else { made };
     Ok(made)
 }
 
-/// The first picture of a video, when this PC has `ffmpeg`. Without it the chat shows a dark square until the video is opened.
-async fn frame(path: &Path) -> Option<Vec<u8>> {
-    ffmpeg(path, &["-frames:v", "1", "-vf", "scale=72:-2", "-c:v", "mjpeg", "-q:v", "8", "-f", "image2pipe"]).await
+/// A video as a phone plays it, and its first picture. What `ffmpeg` cannot do stays as it was.
+#[cfg(feature = "ffmpeg")]
+async fn better(path: &Path, kind: &'static str, mut made: Ready) -> Ready {
+    if made.kind == "document" {
+        let bytes = ffmpeg(path, &["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-vf", "scale='trunc(min(1280,iw)/2)*2':-2", "-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"]).await;
+        let Some((bytes, (width, height, seconds))) = bytes.and_then(|b| mp4(&b).map(|measures| (b, measures))) else { return made };
+        made = Ready { kind, bytes, media: MediaType::Video, mime: "video/mp4", width, height, seconds, thumbnail: None };
+    }
+    made.thumbnail = ffmpeg(path, &["-frames:v", "1", "-vf", "scale=72:-2", "-c:v", "mjpeg", "-q:v", "8", "-f", "image2pipe"]).await;
+    made
 }
 
-/// None for a video that has to be converted.
-fn prepare(path: &Path, kind: &'static str, end: &str) -> Result<Option<Ready>, Problem> {
+#[cfg(feature = "ffmpeg")]
+async fn ffmpeg(from: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    // A file, and not a pipe: MP4 has its index written at the end and then moved to the beginning.
+    let made = std::env::temp_dir().join(format!("unofficial-whatsapp-api-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
+    let run = tokio::process::Command::new("ffmpeg").args(["-nostdin", "-y", "-v", "error", "-i"]).arg(from).args(args).arg(&made).kill_on_drop(true).status();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), run).await;
+    let bytes = std::fs::read(&made).ok().filter(|b| !b.is_empty());
+    let _ = std::fs::remove_file(&made);
+    if matches!(ended, Ok(Ok(status)) if status.success()) { bytes } else { None }
+}
+
+fn prepare(path: &Path, kind: &'static str, end: &str) -> Result<Ready, Problem> {
     let whole = || std::fs::read(path).map_err(failed);
     let base = |bytes, media, mime| Ready { kind, bytes, media, mime, width: 0, height: 0, seconds: 0, thumbnail: None };
     let need = || bad("Este áudio não abre");
-    Ok(Some(match kind {
+    Ok(match kind {
         "image" => {
             let open = picture(path)?;
             let bytes = whole()?;
@@ -410,13 +405,16 @@ fn prepare(path: &Path, kind: &'static str, end: &str) -> Result<Option<Ready>, 
         "sticker" => Ready { width: 512, height: 512, ..base(sticker(&picture(path)?).ok_or_else(|| bad("Esta imagem não abre"))?, MediaType::Sticker, "image/webp") },
         "video" | "gif" => {
             let bytes = whole()?;
-            let Some((width, height, seconds)) = mp4(&bytes) else { return Ok(None) };
+            let Some((width, height, seconds)) = mp4(&bytes) else {
+                // No phone plays it in the chat: it goes whole, to be opened by a player.
+                return Ok(Ready { kind: "document", ..base(bytes, MediaType::Document, "application/octet-stream") });
+            };
             Ready { width, height, seconds, ..base(bytes, MediaType::Video, "video/mp4") }
         }
         "voice" | "audio" => {
             let bytes = whole()?;
             if let Some(seconds) = opus_seconds(&bytes) {
-                return Ok(Some(Ready { seconds, ..base(bytes, MediaType::Audio, "audio/ogg; codecs=opus") }));
+                return Ok(Ready { seconds, ..base(bytes, MediaType::Audio, "audio/ogg; codecs=opus") });
             }
             let own = match end {
                 "mp3" => Some("audio/mpeg"),
@@ -426,13 +424,13 @@ fn prepare(path: &Path, kind: &'static str, end: &str) -> Result<Option<Ready>, 
             if let (Some(mime), "audio") = (own, kind) {
                 let mut seconds = 0.0;
                 listen(path, |_, rate| seconds += 1.0 / f64::from(rate)).ok_or_else(need)?;
-                return Ok(Some(Ready { seconds: seconds.ceil() as u32, ..base(bytes, MediaType::Audio, mime) }));
+                return Ok(Ready { seconds: seconds.ceil() as u32, ..base(bytes, MediaType::Audio, mime) });
             }
             let (bytes, seconds) = voice(path).ok_or_else(need)?;
             Ready { seconds, ..base(bytes, MediaType::Audio, "audio/ogg; codecs=opus") }
         }
         _ => base(whole()?, MediaType::Document, if end == "pdf" { "application/pdf" } else { "application/octet-stream" }),
-    }))
+    })
 }
 
 /// Builds the message of a file, after sending it.
@@ -531,6 +529,7 @@ mod tests {
         image::RgbaImage::from_fn(640, 480, |x, y| image::Rgba([x as u8, y as u8, (x * y) as u8, 255])).save(folder.join("a.png")).unwrap();
         std::fs::write(folder.join("a.wav"), wav()).unwrap();
         std::fs::write(folder.join("a.mp4"), film(b"avc1")).unwrap();
+        std::fs::write(folder.join("b.mp4"), film(b"hvc1")).unwrap();
         std::fs::write(folder.join("a.txt"), "oi").unwrap();
         for (name, asked, kind, mime, at, mark, measures) in [
             ("a.png", "", "image", "image/jpeg", 0, &b"\xff\xd8"[..], (640, 480, 0)),
@@ -538,6 +537,7 @@ mod tests {
             ("a.mp4", "", "video", "video/mp4", 4, b"ftyp", (640, 360, 2)),
             ("a.wav", "voice", "voice", "audio/ogg; codecs=opus", 0, b"OggS", (0, 0, 1)),
             ("a.wav", "", "audio", "audio/ogg; codecs=opus", 0, b"OggS", (0, 0, 1)),
+            ("b.mp4", "", "document", "application/octet-stream", 4, b"ftyp", (0, 0, 0)),
             ("a.txt", "", "document", "application/octet-stream", 0, b"oi", (0, 0, 0)),
         ] {
             let made = runtime.block_on(ready(&folder.join(name), asked)).unwrap_or_else(|e| panic!("{name} {kind}: {e:?}"));
@@ -558,6 +558,21 @@ mod tests {
         }
         assert!(find(&folder, "a.png").is_ok() && find(&folder, "../a.png").is_err() && find(&folder, "b.png").is_err());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(feature = "ffmpeg")]
+    #[test]
+    fn ffmpeg_makes_a_video_better() {
+        let path = std::env::temp_dir().join(format!("unofficial-whatsapp-api-better-{}.gif", std::process::id()));
+        let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=64x48:r=5:d=2"]).arg(&path).status();
+        if made.is_err() {
+            return eprintln!("no ffmpeg here");
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let made = runtime.block_on(ready(&path, "gif")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!((made.kind, made.mime, made.width, made.height, made.seconds), ("gif", "video/mp4", 64, 48, 2));
+        assert!(made.thumbnail.unwrap().starts_with(b"\xff\xd8"));
     }
 
     #[test]

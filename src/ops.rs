@@ -1,6 +1,8 @@
 //! What can be asked. `help` answers with the table below, so that a screen or a site can be built from it.
 
-use crate::{Answer, App, CALLS, Call, Problem, STATUS, bad, failed, is_group, lang, login, media, now, pack, sound, unpack, video};
+use crate::{Answer, App, CALLS, Call, Problem, STATUS, bad, failed, is_group, lang, login, media, now, pack, raw, sound, unpack};
+#[cfg(feature = "ffmpeg")]
+use crate::video;
 use base64::Engine;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -33,7 +35,7 @@ const fn op(name: &'static str, fields: &'static str, portuguese: &'static str, 
 
 pub const OPS: &[Op] = &[
     op("help", "", "Esta lista e a versão",
-        "This list and the version", "`version`, `ops` (`op`, `fields`, `does`, `answers`)"),
+        "This list and the version", "`version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`)"),
     op("status", "image?", "Estado da conexão, código do QR, não lidas e ligação em curso",
         "State of the connection, unread messages and the open call", "`status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering`"),
     op("events", "", "Mantém a linha aberta e dá cada aviso na hora",
@@ -58,8 +60,8 @@ pub const OPS: &[Op] = &[
         "Starred messages", "`messages`: list of Message, with `chat`"),
     op("send", "chat, text, reply?, mentions?", "Texto",
         "Sends a text", "`id`"),
-    op("send_file", "chat, file, kind?, caption?, reply?, view_once?", "Arquivo. kind: image, video, gif, audio, voice, sticker, document",
-        "Sends a file. kind: image, video, gif, audio, voice, sticker, document; without it, goes by the name", "`id`"),
+    op("send_file", "chat, file, kind?, caption?, reply?, view_once?", "Arquivo. kind: image, video, gif, audio, voice, sticker, document. Um vídeo que não é MP4 com H.264 é convertido com ffmpeg, e vai como document sem ele",
+        "Sends a file. kind: image, video, gif, audio, voice, sticker, document; without it, goes by the name. A video that is not MP4 with H.264 is converted with ffmpeg, and goes as a document without it", "`id`"),
     op("send_location", "chat, latitude, longitude, name?", "Lugar",
         "Sends a place", "`id`"),
     op("send_contact", "chat, name, phone", "Contato",
@@ -196,18 +198,18 @@ pub const OPS: &[Op] = &[
         "Messages of a channel", "`messages`: list of Message, without `from`"),
     op("calls", "", "Ligações feitas, recebidas e perdidas",
         "Calls made, answered and missed", "`calls`: list of Message, with `kind` made, answered or missed, and `seconds`"),
-    op("call", "chat?, people?, link?, video?", "Liga para uma pessoa, um grupo, várias pessoas ou um link",
+    op("call", "chat?, people?, link?, video?, raw?", "Liga para uma pessoa, um grupo, várias pessoas ou um link",
         "Calls a person, a group, several people or a link", "The same as `status`"),
-    op("answer", "video?", "Atende",
+    op("answer", "video?, raw?", "Atende",
         "Answers the call", "The same as `status`"),
     op("hangup", "", "Desliga ou recusa",
         "Ends or refuses the call", ""),
     op("microphone", "on", "Liga ou cala o microfone",
         "Turns the microphone on or off", "The same as `status`"),
-    op("video", "on", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz",
-        "Turns video on, accepts the video of the other side, or goes back to voice", "The same as `status`"),
-    op("camera", "on, device?", "Mostra a câmera ou uma imagem escura. device: /dev/video0",
-        "Shows the camera, or a dark picture. device: /dev/video0", "The same as `status`"),
+    op("video", "on, raw?", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, pela câmera e por uma janela",
+        "Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, by the camera and a window", "The same as `status`"),
+    op("camera", "on, device?", "Só com ffmpeg: mostra a câmera ou uma imagem escura. device: /dev/video0",
+        "Only with ffmpeg: shows the camera, or a dark picture. device: /dev/video0", "The same as `status`"),
     op("invite", "chat", "Chama mais alguém para a ligação",
         "Calls one more person into the call", ""),
     op("hand", "on", "Levanta a mão numa ligação em grupo",
@@ -283,6 +285,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("who", "string", "Who sees it"),
     ("video", "boolean", "With video"),
     ("device", "string", "The camera, on Linux: /dev/video0"),
+    ("raw", "boolean", "Without the devices of this PC: the sound goes by /call/sound, and the picture by /call/video"),
 ];
 
 /// The fields of an operation as a JSON Schema.
@@ -491,14 +494,29 @@ fn overview(all: Vec<Value>, key: &str) -> Value {
 
 type Started = Result<CallHandle, Problem>;
 
+type Ends = (whatsapp_rust::async_channel::Receiver<Vec<u8>>, whatsapp_rust::async_channel::Sender<wacore::voip_control::VideoFrame>);
+
+/// Where the picture of a call comes from and goes to: a camera and a window, or `/call/video`.
+#[cfg_attr(not(feature = "ffmpeg"), allow(unused_variables))]
+fn picture(app: &App, raw: bool) -> Ends {
+    #[cfg(feature = "ffmpeg")]
+    if !raw {
+        let _ = app.camera.send(video::camera());
+        match video::open(app.camera.subscribe()) {
+            Ok(ends) => return ends,
+            Err(e) => eprintln!("no ffmpeg or ffplay here, and the picture goes by /call/video: {e}"),
+        }
+    }
+    raw::picture(&mut app.state().given, &app.seen)
+}
+
 /// Starts any of the kinds of call with its sound and, when asked, its picture.
 macro_rules! start {
-    ($app:expr, $call:expr, $video:expr) => {{
-        let (microphone, speaker) = sound::open().await?;
+    ($app:expr, $call:expr, $ask:expr, $video:expr) => {{
+        let (microphone, speaker) = if $ask.flag("raw") { raw::sound(&mut $app.state().given, &$app.heard) } else { sound::open().await? };
         let call = $call.audio(microphone, speaker);
         let started: Started = if $video {
-            let _ = $app.camera.send(video::camera());
-            let (camera, screen) = video::open($app.camera.subscribe())?;
+            let (camera, screen) = picture($app, $ask.flag("raw"));
             call.video(camera, screen).start().await.map_err(failed)
         } else {
             call.start().await.map_err(failed)
@@ -511,26 +529,26 @@ async fn dial(app: &App, client: &Arc<Client>, ask: &Ask<'_>) -> Started {
     let (video, voip) = (ask.flag("video"), client.voip());
     let kind = if video { CallLinkMedia::Video } else { CallLinkMedia::Audio };
     if let Some(link) = ask.maybe("link") {
-        start!(app, voip.call_link(link, kind), video)
+        start!(app, voip.call_link(link, kind), ask, video)
     } else if ask.0["people"].is_array() {
         let people = ask.people("people")?;
-        start!(app, voip.group_call(&people), video)
+        start!(app, voip.group_call(&people), ask, video)
     } else {
         let (to, id) = ask.chat()?;
         if is_group(&id) {
             let group = client.groups().fetch_metadata(&to).await.map_err(failed)?;
             let own = [client.lid(), client.pn()].map(|j| j.map(|j| j.to_non_ad()));
             let people: Vec<Jid> = group.participants.iter().map(|p| p.jid.clone()).filter(|p| !own.contains(&Some(p.clone()))).collect();
-            start!(app, voip.group_call(&people).group(to), video)
+            start!(app, voip.group_call(&people).group(to), ask, video)
         } else {
-            start!(app, voip.call(&to), video)
+            start!(app, voip.call(&to), ask, video)
         }
     }
 }
 
-async fn answer_call(app: &App, client: &Arc<Client>, call: &wacore::types::call::IncomingCall, video: bool) -> Started {
+async fn answer_call(app: &App, client: &Arc<Client>, call: &wacore::types::call::IncomingCall, ask: &Ask<'_>) -> Started {
     let voip = client.voip();
-    start!(app, voip.accept(call), video)
+    start!(app, voip.accept(call), ask, ask.flag("video"))
 }
 
 /// Who sees a status: only who is in the address book.
@@ -549,7 +567,7 @@ pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
         "help" => {
             let portuguese = lang::wants_portuguese(ask);
             let ops: Vec<_> = OPS.iter().map(|o| json!({"op": o.name, "fields": o.fields, "does": if portuguese { o.portuguese } else { o.english }, "answers": o.answers})).collect();
-            return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ops": ops}));
+            return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ffmpeg": cfg!(feature = "ffmpeg"), "ops": ops}));
         }
         "status" => return Ok(status(app, ask["image"] == true)),
         "login" => {
@@ -1276,7 +1294,7 @@ pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
                     }
                 }
             };
-            match answer_call(app, client, &call, ask.flag("video")).await {
+            match answer_call(app, client, &call, ask).await {
                 Ok(handle) => app.talk(who, handle, false),
                 Err(e) => {
                     app.set_call(None);
@@ -1313,8 +1331,7 @@ pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
             if call.video_states().is_some() && app.state().video_asked.is_none() {
                 return Err(("busy", "A ligação já é de vídeo".into()));
             }
-            let _ = app.camera.send(video::camera());
-            let (camera, screen) = video::open(app.camera.subscribe())?;
+            let (camera, screen) = picture(app, ask.flag("raw"));
             let asked = app.state().video_asked.take();
             match asked {
                 Some(token) => call.accept_video(token, camera, screen).await,
@@ -1322,6 +1339,9 @@ pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
             }.map_err(failed)?;
             Ok(app.status())
         }
+        #[cfg(not(feature = "ffmpeg"))]
+        "camera" => Err(("not_found", "Este programa foi montado sem ffmpeg: mande a imagem por /call/video".into())),
+        #[cfg(feature = "ffmpeg")]
         "camera" => {
             app.open_call()?;
             let device = match ask.maybe("device") {

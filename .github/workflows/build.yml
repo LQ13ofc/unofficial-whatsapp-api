@@ -39,6 +39,7 @@ jobs:
             target
           key: ${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo test --locked --target ${{ matrix.target }} --features ffmpeg
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Use what was built
         timeout-minutes: 5

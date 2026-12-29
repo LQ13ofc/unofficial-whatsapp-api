@@ -26,20 +26,20 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Ajuste de privacidade desconhecido", "Unknown privacy setting"),
     ("Já há uma ligação", "There is already a call"),
     ("Ninguém está ligando", "Nobody is calling"),
-    ("A ligação já é de vídeo", "The call already has video"),
     ("Nenhuma câmera", "No camera"),
+    ("Este programa foi montado sem ffmpeg: mande a imagem por /call/video", "This program was built without ffmpeg: send the picture by /call/video"),
+    ("Pedido inválido", "Invalid request"),
+    ("Isto não é H.264", "This is not H.264"),
+    ("A ligação já é de vídeo", "The call already has video"),
     ("Nenhuma ligação aberta", "No open call"),
     ("Pedido desconhecido. {\"op\":\"help\"} lista todos", "Unknown operation. {\"op\":\"help\"} lists them all"),
     ("Pedido inválido: não é um objeto JSON", "Invalid request: not a JSON object"),
     ("Esta mensagem não tem arquivo", "This message has no file"),
     ("O celular não tem mais este arquivo", "The phone no longer has this file"),
-    ("Este vídeo não é MP4 com H.264, o que os celulares abrem. Converta antes, ou instale o ffmpeg", "This video is not MP4 with H.264, which phones can play. Convert it first, or install ffmpeg"),
-    ("O ffmpeg não conseguiu preparar este vídeo", "ffmpeg could not prepare this video"),
     ("Este áudio não abre", "This audio cannot be read"),
     ("Tipo de arquivo desconhecido", "Unknown kind of file"),
     ("Esta imagem não abre", "This picture cannot be read"),
     ("Este arquivo não existe", "This file does not exist"),
-    ("A ligação de vídeo precisa do ffmpeg e do ffplay instalados", "Video calls need ffmpeg and ffplay installed"),
     ("O som deste PC não abriu", "The sound of this PC did not open"),
     ("Um programa isolado não manda no WhatsApp", "A sandboxed program may not command WhatsApp"),
     ("O WhatsApp não respondeu. Confira a internet", "WhatsApp did not answer. Check the internet connection"),
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn every_message_has_its_english() {
-        for source in [include_str!("ops.rs"), include_str!("media.rs"), include_str!("main.rs"), include_str!("login.rs"), include_str!("http.rs"), include_str!("sound.rs"), include_str!("video.rs")] {
+        for source in [include_str!("ops.rs"), include_str!("media.rs"), include_str!("main.rs"), include_str!("login.rs"), include_str!("http.rs"), include_str!("sound.rs"), include_str!("raw.rs")] {
             let source = source.split("#[cfg(test)]").next().unwrap();
             for mark in ["bad(\"", "\", \"", "failed(\""] {
                 for (at, _) in source.match_indices(mark) {

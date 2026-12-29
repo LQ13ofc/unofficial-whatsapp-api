@@ -27,10 +27,10 @@ fn tools(read_only: bool) -> Vec<Value> {
             "annotations": {"readOnlyHint": ops::reads(o.name), "destructiveHint": o.name == "delete", "openWorldHint": true},
         })
     }).collect();
-    let more: Vec<_> = ops::OPS.iter().filter(|o| !TOOLS.contains(&o.name) && o.name != "events" && allowed(o.name)).map(|o| format!("{}({}): {}", o.name, o.fields, o.english)).collect();
+    let more: Vec<_> = ops::OPS.iter().filter(|o| !TOOLS.contains(&o.name) && o.name != "events" && allowed(o.name)).map(|o| format!("{}({})", o.name, o.fields)).collect();
     all.push(json!({
         "name": "more",
-        "description": format!("Any other operation, by its name, with its fields. A field with ? may be left out.\n{}", more.join("\n")),
+        "description": format!("Any other operation, by its name, with its fields. A field with ? may be left out; help tells what each does. {}", more.join(", ")),
         "inputSchema": {"type": "object", "properties": {"op": {"type": "string"}, "fields": {"type": "object"}}, "required": ["op"]},
         "annotations": {"readOnlyHint": read_only, "destructiveHint": !read_only, "openWorldHint": true},
     }));

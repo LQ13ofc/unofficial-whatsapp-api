@@ -26,6 +26,19 @@ The same operations are reached in four ways. All of them take one JSON object a
 
 All but the last two need the header `Authorization: Bearer TOKEN`. The answer closes the connection. Requests of other sites, and with another `Host`, are refused.
 
+## Sound and picture of a call
+
+The program uses the microphone and the speaker of the PC. With `"raw": true` in `call` or `answer`, it uses neither: the sound goes through here, and who uses the API decides where it comes from and where it goes. The picture always goes through here; in the program built with ffmpeg, only with `"raw": true`.
+
+| Address | What it carries |
+| --- | --- |
+| `GET /call/sound` | What the other side says, until the call ends |
+| `POST /call/sound` | What the other side will hear. It may be a whole file: it goes out at the pace of speech. With nothing, it is silence |
+| `GET /call/video` | What the other side shows |
+| `POST /call/video` | What the other side will see, sent at the pace it is to be seen |
+
+Sound: PCM of 16 bits, little-endian, 16000 Hz, one channel. Picture: H.264 in Annex B. The body of the `POST` may have a length, come in chunks (`chunked`), or end when the connection closes. With no open call, the answer is `not_found`.
+
 ## Answers and errors
 
 `ok` is always there. When it is `false`, `error` is a fixed code and `message` is a text to show, in Portuguese on a PC in Portuguese and in English on the others. `"lang": "en"` or `"pt"` in any request chooses.
@@ -86,7 +99,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 
 **Channel:** `chat`, `name`, `description`, `followers`, `picture`, `muted`.
 
-**Call** (in `status`): `chat`, `name`, `phase` (`ringing`, `calling`, `talking`), `muted`, `video`, `camera`, `video_asked` (the other side wants video: `video` accepts).
+**Call** (in `status`): `chat`, `name`, `phase` (`ringing`, `calling`, `talking`), `muted`, `video`, `video_asked` (the other side wants video: `video` accepts).
 
 **Chat ids:** `chat` takes an id from `chats` or a phone number with the country code. Some numbers of Brazil are on WhatsApp without the 9: when in doubt, `check` gives the right id. Times are in seconds since 1970.
 
@@ -99,7 +112,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 | `image` | JPEG, PNG, WebP, GIF, BMP | JPEG |
 | `sticker` | the same | WebP, 512 by 512, up to 100 KB |
 | `voice`, `audio` | MP3, M4A, OGG, WAV, FLAC | Ogg with Opus. MP3 and M4A go as they are in `audio` |
-| `video`, `gif` | MP4 or MOV with H.264; others with `ffmpeg` | MP4 |
+| `video`, `gif` | MP4 or MOV with H.264; others go as `document`, or are converted if built with ffmpeg | MP4 |
 | `document` | anything | the same |
 
 ## Events
@@ -128,7 +141,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 
 | Operation | Fields | What it does | Answer |
 | --- | --- | --- | --- |
-| `help` |  | This list and the version | `version`, `ops` (`op`, `fields`, `does`, `answers`) |
+| `help` |  | This list and the version | `version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`) |
 | `status` | `image?` | State of the connection, unread messages and the open call | `status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering` |
 | `events` |  | Keeps the line open and gives each event as it happens | One event per line |
 | `changes` | `since` | Events after a number, for who cannot keep a line open. With lost, read the lists again | `last`, `lost`, `events` |
@@ -151,7 +164,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 | Operation | Fields | What it does | Answer |
 | --- | --- | --- | --- |
 | `send` | `chat`, `text`, `reply?`, `mentions?` | Sends a text | `id` |
-| `send_file` | `chat`, `file`, `kind?`, `caption?`, `reply?`, `view_once?` | Sends a file. kind: image, video, gif, audio, voice, sticker, document; without it, goes by the name | `id` |
+| `send_file` | `chat`, `file`, `kind?`, `caption?`, `reply?`, `view_once?` | Sends a file. kind: image, video, gif, audio, voice, sticker, document; without it, goes by the name. A video that is not MP4 with H.264 is converted with ffmpeg, and goes as a document without it | `id` |
 | `send_location` | `chat`, `latitude`, `longitude`, `name?` | Sends a place | `id` |
 | `send_contact` | `chat`, `name`, `phone` | Sends a contact | `id` |
 | `send_poll` | `chat`, `question`, `options`, `max?` | Sends a poll. max: how many options each person may choose | `id` |
@@ -265,12 +278,12 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 | Operation | Fields | What it does | Answer |
 | --- | --- | --- | --- |
 | `calls` |  | Calls made, answered and missed | `calls`: list of Message, with `kind` made, answered or missed, and `seconds` |
-| `call` | `chat?`, `people?`, `link?`, `video?` | Calls a person, a group, several people or a link | The same as `status` |
-| `answer` | `video?` | Answers the call | The same as `status` |
+| `call` | `chat?`, `people?`, `link?`, `video?`, `raw?` | Calls a person, a group, several people or a link | The same as `status` |
+| `answer` | `video?`, `raw?` | Answers the call | The same as `status` |
 | `hangup` |  | Ends or refuses the call |  |
 | `microphone` | `on` | Turns the microphone on or off | The same as `status` |
-| `video` | `on` | Turns video on, accepts the video of the other side, or goes back to voice | The same as `status` |
-| `camera` | `on`, `device?` | Shows the camera, or a dark picture. device: /dev/video0 | The same as `status` |
+| `video` | `on`, `raw?` | Turns video on, accepts the video of the other side, or goes back to voice. The picture goes by `/call/video`; with ffmpeg, by the camera and a window | The same as `status` |
+| `camera` | `on`, `device?` | Only with ffmpeg: shows the camera, or a dark picture. device: /dev/video0 | The same as `status` |
 | `invite` | `chat` | Calls one more person into the call |  |
 | `hand` | `on` | Raises your hand in a group call |  |
 | `call_link` | `video?` | Creates a call link | `link` |
@@ -333,6 +346,7 @@ All but the last two need the header `Authorization: Bearer TOKEN`. The answer c
 | `who` | string | Who sees it |
 | `video` | boolean | With video |
 | `device` | string | The camera, on Linux: /dev/video0 |
+| `raw` | boolean | Without the devices of this PC: the sound goes by /call/sound, and the picture by /call/video |
 
 <!-- end of operations -->
 

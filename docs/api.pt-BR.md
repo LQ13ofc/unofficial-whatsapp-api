@@ -26,6 +26,19 @@ Os mesmos pedidos são feitos por quatro caminhos. Todos recebem um objeto JSON 
 
 Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAVE`. A resposta fecha a conexão. Pedidos de outros sites, e com outro `Host`, são recusados.
 
+## Som e vídeo de uma ligação
+
+O programa toca a voz no microfone e na caixa de som do PC. Com `"raw": true` em `call` ou `answer`, não usa nenhum dos dois: o som passa por aqui, e quem usa a API decide de onde vem e para onde vai. O vídeo passa sempre por aqui; no programa montado com ffmpeg, só com `"raw": true`.
+
+| Endereço | O que leva |
+| --- | --- |
+| `GET /call/sound` | O que o outro lado fala, até a ligação acabar |
+| `POST /call/sound` | O que o outro lado vai ouvir. Pode ser um arquivo inteiro: sai no ritmo da fala. Sem nada, é silêncio |
+| `GET /call/video` | O que o outro lado mostra |
+| `POST /call/video` | O que o outro lado vai ver, mandado no ritmo em que se quer ver |
+
+Som: PCM de 16 bits, little-endian, 16000 Hz, um canal. Vídeo: H.264 em Annex B. O corpo do `POST` pode ter tamanho, vir em pedaços (`chunked`) ou só acabar quando a conexão fecha. Sem ligação aberta, a resposta é `not_found`.
+
 ## Respostas e erros
 
 `ok` sempre vem. Quando é `false`, `error` é um código fixo e `message` é um texto para mostrar, em português num PC em português e em inglês nos outros. `"lang": "en"` ou `"pt"` em qualquer pedido escolhe.
@@ -86,7 +99,7 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 
 **Canal (Channel):** `chat`, `name`, `description`, `followers`, `picture`, `muted`.
 
-**Ligação** (em `status`): `chat`, `name`, `phase` (`ringing`, `calling`, `talking`), `muted`, `video`, `camera`, `video_asked` (o outro lado quer vídeo: `video` aceita).
+**Ligação** (em `status`): `chat`, `name`, `phase` (`ringing`, `calling`, `talking`), `muted`, `video`, `video_asked` (o outro lado quer vídeo: `video` aceita).
 
 **Ids:** `chat` aceita um id de `chats` ou um número com o código do país. Alguns números do Brasil estão no WhatsApp sem o 9: na dúvida, `check` dá o id certo. As horas são em segundos desde 1970.
 
@@ -99,7 +112,7 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 | `image` | JPEG, PNG, WebP, GIF, BMP | JPEG |
 | `sticker` | os mesmos | WebP, 512 por 512, até 100 KB |
 | `voice`, `audio` | MP3, M4A, OGG, WAV, FLAC | Ogg com Opus. MP3 e M4A vão como estão em `audio` |
-| `video`, `gif` | MP4 ou MOV com H.264; outros com `ffmpeg` | MP4 |
+| `video`, `gif` | MP4 ou MOV com H.264; outros vão como `document`, ou são convertidos se montado com ffmpeg | MP4 |
 | `document` | qualquer um | o mesmo |
 
 ## Avisos
@@ -128,7 +141,7 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 
 | Pedido | Campos | O que faz | Resposta |
 | --- | --- | --- | --- |
-| `help` |  | Esta lista e a versão | `version`, `ops` (`op`, `fields`, `does`, `answers`) |
+| `help` |  | Esta lista e a versão | `version`, `ffmpeg` (built with it), `ops` (`op`, `fields`, `does`, `answers`) |
 | `status` | `image?` | Estado da conexão, código do QR, não lidas e ligação em curso | `status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering` |
 | `events` |  | Mantém a linha aberta e dá cada aviso na hora | One event per line |
 | `changes` | `since` | Avisos depois de um número. `lost`: leia as listas de novo | `last`, `lost`, `events` |
@@ -151,7 +164,7 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 | Pedido | Campos | O que faz | Resposta |
 | --- | --- | --- | --- |
 | `send` | `chat`, `text`, `reply?`, `mentions?` | Texto | `id` |
-| `send_file` | `chat`, `file`, `kind?`, `caption?`, `reply?`, `view_once?` | Arquivo. kind: image, video, gif, audio, voice, sticker, document | `id` |
+| `send_file` | `chat`, `file`, `kind?`, `caption?`, `reply?`, `view_once?` | Arquivo. kind: image, video, gif, audio, voice, sticker, document. Um vídeo que não é MP4 com H.264 é convertido com ffmpeg, e vai como document sem ele | `id` |
 | `send_location` | `chat`, `latitude`, `longitude`, `name?` | Lugar | `id` |
 | `send_contact` | `chat`, `name`, `phone` | Contato | `id` |
 | `send_poll` | `chat`, `question`, `options`, `max?` | Enquete | `id` |
@@ -265,12 +278,12 @@ Menos os dois últimos, todos precisam do cabeçalho `Authorization: Bearer CHAV
 | Pedido | Campos | O que faz | Resposta |
 | --- | --- | --- | --- |
 | `calls` |  | Ligações feitas, recebidas e perdidas | `calls`: list of Message, with `kind` made, answered or missed, and `seconds` |
-| `call` | `chat?`, `people?`, `link?`, `video?` | Liga para uma pessoa, um grupo, várias pessoas ou um link | The same as `status` |
-| `answer` | `video?` | Atende | The same as `status` |
+| `call` | `chat?`, `people?`, `link?`, `video?`, `raw?` | Liga para uma pessoa, um grupo, várias pessoas ou um link | The same as `status` |
+| `answer` | `video?`, `raw?` | Atende | The same as `status` |
 | `hangup` |  | Desliga ou recusa |  |
 | `microphone` | `on` | Liga ou cala o microfone | The same as `status` |
-| `video` | `on` | Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz | The same as `status` |
-| `camera` | `on`, `device?` | Mostra a câmera ou uma imagem escura. device: /dev/video0 | The same as `status` |
+| `video` | `on`, `raw?` | Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz. A imagem passa por `/call/video`; com ffmpeg, pela câmera e por uma janela | The same as `status` |
+| `camera` | `on`, `device?` | Só com ffmpeg: mostra a câmera ou uma imagem escura. device: /dev/video0 | The same as `status` |
 | `invite` | `chat` | Chama mais alguém para a ligação |  |
 | `hand` | `on` | Levanta a mão numa ligação em grupo |  |
 | `call_link` | `video?` | Cria um link de ligação | `link` |

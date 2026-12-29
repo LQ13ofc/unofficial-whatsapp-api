@@ -109,20 +109,27 @@ struct Asked {
     origin: Option<String>,
     token: String,
     body: Vec<u8>,
+    /// For what is poured in: whether it comes in chunks, and how much is to come.
+    chunked: bool,
+    length: Option<u64>,
 }
 
 /// None for what is not HTTP, or is too large.
 async fn read(stream: &mut TcpStream) -> Option<Asked> {
     let mut bytes = Vec::new();
-    let (mut asked, start, length, waits) = loop {
+    let (mut asked, start, length, waits, poured) = loop {
         let mut headers = [httparse::EMPTY_HEADER; 64];
         let mut request = httparse::Request::new(&mut headers);
         if let httparse::Status::Complete(start) = request.parse(&bytes).ok()? {
             let header = |name: &str| request.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| String::from_utf8_lossy(h.value).trim().to_string());
-            if header("transfer-encoding").is_some() {
+            let poured = request.method == Some("POST") && request.path.is_some_and(|p| p.starts_with("/call/"));
+            let chunked = header("transfer-encoding").is_some();
+            let told = header("content-length").map(|l| l.parse::<u64>()).transpose().ok()?;
+            if !poured && (chunked || told.is_some_and(|l| l > LARGEST)) {
                 return None;
             }
-            let length = header("content-length").map_or(Some(0), |l| l.parse::<usize>().ok()).filter(|l| *l as u64 <= LARGEST)?;
+            // What is poured in may never end: it is read as it comes.
+            let length = if poured { 0 } else { told.unwrap_or(0) as usize };
             let asked = Asked {
                 method: request.method?.into(),
                 path: request.path?.split('?').next()?.into(),
@@ -130,15 +137,17 @@ async fn read(stream: &mut TcpStream) -> Option<Asked> {
                 origin: header("origin"),
                 token: header("authorization").and_then(|a| a.strip_prefix("Bearer ").map(|t| t.trim().to_string())).unwrap_or_default(),
                 body: Vec::new(),
+                chunked,
+                length: told,
             };
-            break (asked, start, length, header("expect").is_some());
+            break (asked, start, length, header("expect").is_some(), poured);
         }
         if bytes.len() > HEAD || stream.read_buf(&mut bytes).await.ok()? == 0 {
             return None;
         }
     };
     asked.body = bytes.split_off(start);
-    if waits && asked.body.len() < length {
+    if waits && (poured || asked.body.len() < length) {
         stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.ok()?;
     }
     while asked.body.len() < length {
@@ -146,7 +155,9 @@ async fn read(stream: &mut TcpStream) -> Option<Asked> {
             return None;
         }
     }
-    asked.body.truncate(length);
+    if !poured {
+        asked.body.truncate(length);
+    }
     Some(asked)
 }
 
@@ -182,7 +193,7 @@ pub async fn serve(app: Arc<App>, mut stream: TcpStream) -> std::io::Result<()> 
     let Some(door) = &app.door else { return Ok(()) };
     let own = [format!("127.0.0.1:{}", door.port), format!("localhost:{}", door.port)];
     // A site open in the browser may not ask, nor reach here under a name of its own.
-    if !own.contains(&asked.host) || asked.origin.is_some_and(|o| !own.iter().any(|h| o == format!("http://{h}"))) {
+    if !own.contains(&asked.host) || asked.origin.as_ref().is_some_and(|o| !own.iter().any(|h| *o == format!("http://{h}"))) {
         return refuse(&mut stream, 403, "forbidden", "Este endereço não existe", lang::portuguese()).await;
     }
     let (method, path) = (asked.method.as_str(), asked.path.as_str());
@@ -208,6 +219,16 @@ pub async fn serve(app: Arc<App>, mut stream: TcpStream) -> std::io::Result<()> 
         return match bytes {
             Some(bytes) => reply(&mut stream, 200, "application/octet-stream", &bytes).await,
             None => refuse(&mut stream, 404, "not_found", "Este arquivo não existe", lang::portuguese()).await,
+        };
+    }
+    if let Some(sound) = match path { "/call/sound" => Some(true), "/call/video" => Some(false), _ => None } {
+        return match method {
+            "GET" if app.open_call().is_ok() => flow(&app, stream, sound).await,
+            "POST" => match pour(&app, &mut stream, asked, sound).await {
+                Ok(()) => reply(&mut stream, 200, "application/json", b"{\"ok\":true}").await,
+                Err((error, message)) => refuse(&mut stream, if error == "not_found" { 404 } else { 400 }, error, &message, lang::portuguese()).await,
+            },
+            _ => refuse(&mut stream, 404, "not_found", "Nenhuma ligação aberta", lang::portuguese()).await,
         };
     }
     let Some(op) = path.strip_prefix("/v1/").filter(|op| ops::known(op)) else {
@@ -237,6 +258,67 @@ pub async fn serve(app: Arc<App>, mut stream: TcpStream) -> std::io::Result<()> 
     reply(&mut stream, code, "application/json", answer.to_string().as_bytes()).await
 }
 
+/// The sound or the picture of the other side, until the call ends.
+async fn flow(app: &App, mut stream: TcpStream, sound: bool) -> std::io::Result<()> {
+    let mut from = if sound { &app.heard } else { &app.seen }.subscribe();
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").await?;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(1), from.recv()).await {
+            Ok(Ok(piece)) => stream.write_all(&piece).await?,
+            // Too slow to follow: it goes on from now.
+            Ok(Err(RecvError::Lagged(_))) => {}
+            Ok(Err(RecvError::Closed)) => return Ok(()),
+            Err(_) if app.open_call().is_err() => return Ok(()),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Takes what is whole out of a body in chunks. `left` is what the present chunk still has, its line end included. True at the last one.
+fn unchunk(bytes: &mut Vec<u8>, left: &mut u64, out: &mut Vec<u8>) -> Option<bool> {
+    loop {
+        if *left == 0 {
+            match httparse::parse_chunk_size(bytes).ok()? {
+                httparse::Status::Complete((_, 0)) => return Some(true),
+                httparse::Status::Complete((start, size)) => {
+                    bytes.drain(..start);
+                    *left = size.checked_add(2)?;
+                }
+                httparse::Status::Partial => return Some(false),
+            }
+        }
+        let here = (bytes.len() as u64).min(*left);
+        out.extend_from_slice(&bytes[..here.min(left.saturating_sub(2)) as usize]);
+        bytes.drain(..here as usize);
+        *left -= here;
+        if *left > 0 {
+            return Some(false);
+        }
+    }
+}
+
+/// Gives the call what comes, until it ends.
+async fn pour(app: &App, stream: &mut TcpStream, asked: Asked, sound: bool) -> Result<(), crate::Problem> {
+    let mut to = crate::raw::Pour::new(&app.state().given, sound).ok_or_else(|| ("not_found", "Nenhuma ligação aberta".to_string()))?;
+    let (mut bytes, mut left, mut total) = (asked.body, 0, 0);
+    loop {
+        let ended = if asked.chunked {
+            let mut out = Vec::new();
+            let ended = unchunk(&mut bytes, &mut left, &mut out).ok_or_else(|| crate::bad("Pedido inválido"))?;
+            to.give(&out).await?;
+            ended
+        } else {
+            total += bytes.len() as u64;
+            to.give(&bytes).await?;
+            bytes.clear();
+            asked.length.is_some_and(|l| total >= l)
+        };
+        if ended || stream.read_buf(&mut bytes).await.map_err(crate::failed)? == 0 {
+            return to.end().await;
+        }
+    }
+}
+
 /// Server-sent events: `data: {…}` for each.
 async fn events(app: &App, mut stream: TcpStream) -> std::io::Result<()> {
     let mut events = app.events.subscribe();
@@ -250,5 +332,23 @@ async fn events(app: &App, mut stream: TcpStream) -> std::io::Result<()> {
             Ok(Err(RecvError::Lagged(_))) => stream.write_all(b"data: {\"event\":\"chats\"}\n\n").await?,
             Ok(Err(RecvError::Closed)) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn joins_chunks_cut_anywhere() {
+        let whole = b"4\r\nabcd\r\n2;x=1\r\nef\r\n0\r\n\r\n";
+        for size in 1..whole.len() {
+            let (mut bytes, mut left, mut out, mut ended) = (Vec::new(), 0, Vec::new(), false);
+            for piece in whole.chunks(size) {
+                bytes.extend_from_slice(piece);
+                ended = super::unchunk(&mut bytes, &mut left, &mut out).unwrap();
+                if ended { break }
+            }
+            assert!(ended && out == b"abcdef", "{size}: {out:?}");
+        }
+        assert!(super::unchunk(&mut b"zz\r\n".to_vec(), &mut 0, &mut Vec::new()).is_none());
     }
 }

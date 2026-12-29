@@ -74,14 +74,7 @@ fn pictures(mut wanted: watch::Receiver<Option<String>>) -> std::io::Result<Rece
     Ok(camera)
 }
 
-pub fn open(wanted: watch::Receiver<Option<String>>) -> Result<(Receiver<Vec<u8>>, Sender<VideoFrame>), crate::Problem> {
-    start(wanted).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => ("not_found", "A ligação de vídeo precisa do ffmpeg e do ffplay instalados".into()),
-        _ => crate::failed(e),
-    })
-}
-
-fn start(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receiver<Vec<u8>>, Sender<VideoFrame>)> {
+pub fn open(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receiver<Vec<u8>>, Sender<VideoFrame>)> {
     let (screen, received) = bounded::<VideoFrame>(WAITING);
     let mut show = Command::new("ffplay")
         .args(["-v", "error", "-f", "h264", "-fflags", "nobuffer", "-flags", "low_delay", "-window_title", "WhatsApp", "-i", "pipe:0"])

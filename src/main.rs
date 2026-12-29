@@ -7,8 +7,10 @@ mod login;
 mod mcp;
 mod media;
 mod ops;
+mod raw;
 mod sound;
 mod store;
+#[cfg(feature = "ffmpeg")]
 mod video;
 
 use serde_json::{Value, json};
@@ -16,7 +18,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, broadcast};
 use wacore::types::presence::ReceiptType;
 use wacore::types::call::{CallAction, IncomingCall, VideoState};
 use wacore::voip_control::{CallEvent, MediaVideoUpgradeToken};
@@ -64,6 +66,8 @@ pub struct State {
     pub call: Option<(String, Call)>,
     /// The other side asked to turn the call into video.
     pub video_asked: Option<MediaVideoUpgradeToken>,
+    /// Where the sound and the picture given to a call go.
+    pub given: raw::In,
     recent: VecDeque<(u64, Value)>,
     last_event: u64,
     saving: bool,
@@ -71,7 +75,7 @@ pub struct State {
 
 impl State {
     fn new(store: store::Store, status: &'static str) -> Self {
-        Self { store, status, code: None, code_until: 0, pairing: None, entering: false, again: false, tickets: VecDeque::new(), call: None, video_asked: None, recent: VecDeque::new(), last_event: 0, saving: false }
+        Self { store, status, code: None, code_until: 0, pairing: None, entering: false, again: false, tickets: VecDeque::new(), call: None, video_asked: None, given: raw::In::default(), recent: VecDeque::new(), last_event: 0, saving: false }
     }
 }
 
@@ -83,8 +87,12 @@ pub struct App {
     /// The HTTP address, when there is one.
     pub door: Option<http::Door>,
     pub events: broadcast::Sender<String>,
+    /// What the other side of a call says and shows, for who reads it as it is.
+    pub heard: raw::Out,
+    pub seen: raw::Out,
     /// The camera shown in a call, or none.
-    pub camera: watch::Sender<Option<String>>,
+    #[cfg(feature = "ffmpeg")]
+    pub camera: tokio::sync::watch::Sender<Option<String>>,
     folder: PathBuf,
 }
 
@@ -215,7 +223,12 @@ impl App {
                 Call::Starting => false,
             };
             let muted = matches!(call, Call::Open(handle) if handle.is_muted());
-            json!({"chat": who, "name": state.store.name(who), "phase": phase, "muted": muted, "video": video, "camera": video && self.camera.borrow().is_some(), "video_asked": state.video_asked.is_some()})
+            json!({"chat": who, "name": state.store.name(who), "phase": phase, "muted": muted, "video": video, "video_asked": state.video_asked.is_some()})
+        });
+        #[cfg(feature = "ffmpeg")]
+        let call = call.map(|mut call| {
+            call["camera"] = (call["video"] == true && self.camera.borrow().is_some()).into();
+            call
         });
         let unread: u32 = state.store.chats.values().filter(|c| c.muted == 0 && !c.archived).map(|c| c.unread).sum();
         let mut status = json!({"status": state.status, "code": state.code, "unread": unread, "call": call});
@@ -247,6 +260,9 @@ impl App {
     pub fn set_call(&self, call: Option<(String, Call)>) {
         {
             let mut state = self.state();
+            if call.is_none() {
+                state.given = raw::In::default();
+            }
             state.call = call;
             state.video_asked = None;
         }
@@ -1060,7 +1076,7 @@ async fn run(folder: &Path, open: Open) -> Result<(), Failed> {
     };
     let forever = door.is_some();
     let state = State::new(store::Store::open(folder)?, "offline");
-    let app = Arc::new(App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(64).0, camera: watch::channel(None).0, folder: folder.into() });
+    let app = Arc::new(App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(64).0, heard: broadcast::channel(64).0, seen: broadcast::channel(64).0, #[cfg(feature = "ffmpeg")] camera: tokio::sync::watch::channel(None).0, folder: folder.into() });
     #[cfg(unix)]
     let socket = match open {
         Open::Socket(path) => Some(path),
@@ -1189,7 +1205,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("unofficial-whatsapp-api-app-{}", std::process::id()));
         let state = State::new(store::Store::open(&folder).unwrap(), "online");
         let door = Some(http::Door { port: 1, token: "x".into() });
-        let app = App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(4).0, camera: watch::channel(None).0, folder: folder.clone() };
+        let app = App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(4).0, heard: broadcast::channel(64).0, seen: broadcast::channel(64).0, #[cfg(feature = "ffmpeg")] camera: tokio::sync::watch::channel(None).0, folder: folder.clone() };
         let page = app.page().unwrap();
         let key = page.split('#').nth(1).unwrap();
         assert!(!app.use_ticket("other") && app.use_ticket(key) && !app.use_ticket(key), "a key serves once");

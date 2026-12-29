@@ -44,6 +44,7 @@ try:
     assert "/v1/send" in json.loads(http(url + "/openapi.json")[1])["paths"]
     status, body = http(url + "/v1/upload", token, {"name": "a.txt", "data": "b2k="})
     assert status == 200 and http(url + "/files/a.txt", token)[1] == b"oi"
+    assert http(url + "/call/sound", token)[0] == 404 and http(url + "/call/video", "x")[0] == 401
     assert own("ask", '{"op":"nothing"}')[0] == 1
     asked = [{"id": 1, "method": "initialize", "params": {}}, {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"},
              {"id": 3, "method": "tools/call", "params": {"name": "status", "arguments": {}}}]
