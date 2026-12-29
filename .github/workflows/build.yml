@@ -1,0 +1,67 @@
+name: build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+          - { os: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: macos-15, target: x86_64-apple-darwin, name: macos-x86_64 }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      # Nothing has to be installed on the PC that runs it.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Use what was built
+        run: |
+          own=target/${{ matrix.target }}/release/unofficial-whatsapp-api
+          if [ "$RUNNER_OS" = Windows ]; then own=$own.exe; python tests/smoke.py $own; else python3 tests/smoke.py $own; fi
+          if [ "$RUNNER_OS" = Linux ]; then ! ldd $own 2>&1 | grep "=>"; fi
+          mkdir out && cp $own README.md README.pt-BR.md LICENSE out/ && cp -r docs out/
+          if [ "$RUNNER_OS" = Windows ]; then 7z a unofficial-whatsapp-api-${{ matrix.name }}.zip ./out/*; else tar -C out -czf unofficial-whatsapp-api-${{ matrix.name }}.tar.gz .; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: unofficial-whatsapp-api-*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum unofficial-whatsapp-api-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes unofficial-whatsapp-api-* SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -19,6 +19,7 @@ fn next_picture(stream: &mut Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// The first camera of this PC.
+// shortcut: only found on Linux; the others show a dark picture until the names dshow and avfoundation use are listed here
 pub fn camera() -> Option<String> {
     let device = "/dev/video0";
     std::fs::File::open(device).is_ok().then(|| device.to_string())
@@ -73,7 +74,14 @@ fn pictures(mut wanted: watch::Receiver<Option<String>>) -> std::io::Result<Rece
     Ok(camera)
 }
 
-pub fn open(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receiver<Vec<u8>>, Sender<VideoFrame>)> {
+pub fn open(wanted: watch::Receiver<Option<String>>) -> Result<(Receiver<Vec<u8>>, Sender<VideoFrame>), crate::Problem> {
+    start(wanted).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ("not_found", "A ligação de vídeo precisa do ffmpeg e do ffplay instalados".into()),
+        _ => crate::failed(e),
+    })
+}
+
+fn start(wanted: watch::Receiver<Option<String>>) -> std::io::Result<(Receiver<Vec<u8>>, Sender<VideoFrame>)> {
     let (screen, received) = bounded::<VideoFrame>(WAITING);
     let mut show = Command::new("ffplay")
         .args(["-v", "error", "-f", "h264", "-fflags", "nobuffer", "-flags", "low_delay", "-window_title", "WhatsApp", "-i", "pipe:0"])

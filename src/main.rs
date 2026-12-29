@@ -1,6 +1,10 @@
-//! WhatsApp without a browser: one small process commanded by a local socket. One JSON line asks, one JSON line
-//! answers; `events` keeps the line open.
+//! WhatsApp without a browser: one small process commanded over local HTTP, a socket, or by an AI (MCP). One JSON asks,
+//! one JSON answers; `events` keeps the line open.
 
+mod http;
+mod lang;
+mod login;
+mod mcp;
 mod media;
 mod ops;
 mod sound;
@@ -9,12 +13,10 @@ mod video;
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{broadcast, watch};
+use std::time::Duration;
+use tokio::sync::{Notify, broadcast, watch};
 use wacore::types::presence::ReceiptType;
 use wacore::types::call::{CallAction, IncomingCall, VideoState};
 use wacore::voip_control::{CallEvent, MediaVideoUpgradeToken};
@@ -24,12 +26,14 @@ use whatsapp_rust::voip::CallHandle;
 use whatsapp_rust::{Jid, PresencePolicy, PresenceStatus, wacore, waproto};
 
 /// The largest request taken: a piece of a file in Base64.
-const LARGEST: u64 = 8 << 20;
+pub const LARGEST: u64 = 8 << 20;
 /// Events kept for `changes`.
 const EVENTS: usize = 500;
 /// Chats that are not of the list: the status of the contacts, and the calls.
 pub const STATUS: &str = "status@broadcast";
 pub const CALLS: &str = "calls";
+/// Marks a folder whose account left, until everything of it is gone.
+const LEFT: &str = "left";
 
 pub enum Call {
     Ringing(Box<IncomingCall>),
@@ -37,10 +41,26 @@ pub enum Call {
     Open(Arc<CallHandle>),
 }
 
+/// A code being typed on the phone.
+pub struct Pairing {
+    pub phone: String,
+    pub code: String,
+    pub until: i64,
+}
+
 pub struct State {
     pub store: store::Store,
     pub status: &'static str,
+    /// What the QR shows, and until when.
     pub code: Option<String>,
+    pub code_until: i64,
+    pub pairing: Option<Pairing>,
+    /// The phone took the code, and the account is being opened.
+    pub entering: bool,
+    /// The connection is to be made anew, for a new code.
+    pub again: bool,
+    /// Keys of the login page: each serves once.
+    tickets: VecDeque<String>,
     pub call: Option<(String, Call)>,
     /// The other side asked to turn the call into video.
     pub video_asked: Option<MediaVideoUpgradeToken>,
@@ -49,13 +69,23 @@ pub struct State {
     saving: bool,
 }
 
+impl State {
+    fn new(store: store::Store, status: &'static str) -> Self {
+        Self { store, status, code: None, code_until: 0, pairing: None, entering: false, again: false, tickets: VecDeque::new(), call: None, video_asked: None, recent: VecDeque::new(), last_event: 0, saving: false }
+    }
+}
+
 pub struct App {
     state: Mutex<State>,
-    events: broadcast::Sender<String>,
+    client: Mutex<Option<Arc<Client>>>,
+    /// Ends the present connection, or the wait for somebody to log in.
+    pub turn: Notify,
+    /// The HTTP address, when there is one.
+    pub door: Option<http::Door>,
+    pub events: broadcast::Sender<String>,
     /// The camera shown in a call, or none.
     pub camera: watch::Sender<Option<String>>,
     folder: PathBuf,
-    socket: PathBuf,
 }
 
 pub type Problem = (&'static str, String);
@@ -88,28 +118,63 @@ pub fn unpack(message: &Value) -> Option<wa::Message> {
     waproto::codec::message_decode(&bytes?).ok()
 }
 
-/// Who asks is not inside a sandbox: from there a game, for example, could read the conversations or open the camera.
-fn same_side(stream: &UnixStream) -> bool {
-    let space = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok();
-    let pid = stream.peer_cred().ok().and_then(|c| c.pid());
-    pid.is_some_and(|pid| space(&pid.to_string()).is_some_and(|theirs| Some(theirs) == space("self")))
+/// Writes a file that only the person reads.
+pub fn private(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text)
 }
 
 /// Only what this program wrote: the folder is chosen by the person, and may have other things in it.
-fn forget_in(folder: &Path) {
-    let ours = ["chats", "files", "list.json", "new", "session.db", "session.db-shm", "session.db-wal", "lock"];
-    for path in ours.map(|name| folder.join(name)) {
+/// False when something stayed, as on Windows while it is still open: the mark makes the next start take it out.
+fn forget_in(folder: &Path) -> bool {
+    let _ = std::fs::write(folder.join(LEFT), "");
+    let mut all = true;
+    for path in ["chats", "files", "list.json", "new", "session.db-shm", "session.db-wal", "session.db"].map(|name| folder.join(name)) {
         let gone = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
         if let Err(e) = gone.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
-            eprintln!("não apaguei {}: {e}", path.display());
+            eprintln!("could not erase {}: {e}", path.display());
+            all = false;
         }
     }
-    let _ = std::fs::remove_dir(folder);
+    if all {
+        let _ = std::fs::remove_file(folder.join(LEFT));
+    }
+    all
 }
 
 impl App {
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn client(&self) -> Option<Arc<Client>> {
+        self.client.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_client(&self, client: Option<Arc<Client>>) {
+        *self.client.lock().unwrap_or_else(|e| e.into_inner()) = client;
+    }
+
+    /// The address of the login page, with a key that serves once.
+    pub fn page(&self) -> Option<String> {
+        let (url, key) = (self.door.as_ref()?.url(), http::secret());
+        let mut state = self.state();
+        state.tickets.push_back(key.clone());
+        if state.tickets.len() > 8 {
+            state.tickets.pop_front();
+        }
+        Some(format!("{url}/login#{key}"))
+    }
+
+    pub fn use_ticket(&self, key: &str) -> bool {
+        let mut state = self.state();
+        let had = state.tickets.len();
+        state.tickets.retain(|t| t != key);
+        state.tickets.len() < had
     }
 
     pub fn files(&self) -> PathBuf {
@@ -153,7 +218,18 @@ impl App {
             json!({"chat": who, "name": state.store.name(who), "phase": phase, "muted": muted, "video": video, "camera": video && self.camera.borrow().is_some(), "video_asked": state.video_asked.is_some()})
         });
         let unread: u32 = state.store.chats.values().filter(|c| c.muted == 0 && !c.archived).map(|c| c.unread).sum();
-        json!({"status": state.status, "code": state.code, "unread": unread, "call": call})
+        let mut status = json!({"status": state.status, "code": state.code, "unread": unread, "call": call});
+        if state.entering {
+            status["entering"] = true.into();
+        }
+        if state.code.is_some() {
+            status["expires"] = (state.code_until - now()).max(0).into();
+        }
+        if let Some(pairing) = state.pairing.as_ref().filter(|p| p.until > now() && state.status != "online") {
+            status["pair_code"] = pairing.code.as_str().into();
+            status["pair_expires"] = (pairing.until - now()).into();
+        }
+        status
     }
 
     fn set(&self, status: &'static str, code: Option<String>) {
@@ -161,6 +237,9 @@ impl App {
             let mut state = self.state();
             state.status = status;
             state.code = code;
+            if status != "pair" && status != "offline" {
+                (state.entering, state.pairing) = (false, None);
+            }
         }
         self.tell(json!({"event": "status", "status": status}));
     }
@@ -174,9 +253,16 @@ impl App {
         self.tell(json!({"event": "call", "call": self.status()["call"]}));
     }
 
+    /// The list on the disk also tells other programs that there is an account here.
+    fn save_if_known(&self) {
+        if self.folder.join("list.json").exists() && self.state().status != "logged_out" {
+            self.save();
+        }
+    }
+
     pub fn save(&self) {
         if let Err(e) = self.state().store.save() {
-            eprintln!("não gravei a lista de conversas: {e}");
+            eprintln!("could not save the list of chats: {e}");
         }
     }
 
@@ -187,7 +273,7 @@ impl App {
         }
         let app = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
             app.state().saving = false;
             app.save();
         });
@@ -196,7 +282,7 @@ impl App {
     fn join(&self, hidden: &str, phone: &str) {
         if hidden.ends_with("@lid") && phone.ends_with("@s.whatsapp.net") {
             if let Err(e) = self.state().store.join(hidden, phone) {
-                eprintln!("não juntei duas conversas: {e}");
+                eprintln!("could not join two chats: {e}");
             }
         }
     }
@@ -213,18 +299,12 @@ impl App {
         self.state().store.key(&text)
     }
 
-    /// The account left: its keys and chats go with it, and the next start asks for a new code.
-    fn forget(&self) -> ! {
-        forget_in(&self.folder);
-        let _ = std::fs::remove_file(&self.socket);
-        std::process::exit(0)
-    }
-
+    /// The account left: once the answer is out, the connection ends, and its keys and chats go with it.
     pub fn forget_after_reply(self: &Arc<Self>) {
         let app = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            app.forget()
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            app.turn.notify_one();
         });
     }
 
@@ -241,14 +321,14 @@ impl App {
                 self.tell(json!({"event": "message", "chat": chat, "name": name, "unread": unread, "message": message}));
             }
             Ok(false) => {}
-            Err(e) => eprintln!("não gravei uma mensagem: {e}"),
+            Err(e) => eprintln!("could not save a message: {e}"),
         }
     }
 
     pub fn change(&self, chat: &str, id: &str, set: Value) {
         let chat = &self.state().store.key(chat);
         if let Err(e) = self.state().store.change(chat, id, set.clone()) {
-            eprintln!("não gravei uma mudança: {e}");
+            eprintln!("could not save a change: {e}");
         }
         let mut shown = set;
         if let Some(fields) = shown.as_object_mut() {
@@ -277,7 +357,7 @@ impl App {
             let chat = match stream.next_conversation() {
                 Ok(Some(chat)) => chat,
                 Ok(None) => break,
-                Err(e) => return eprintln!("histórico incompleto: {e}"),
+                Err(e) => return eprintln!("incomplete history: {e}"),
             };
             for (hidden, phone) in [(chat.lid_jid.as_ref(), Some(&chat.id)), (Some(&chat.id), chat.pn_jid.as_ref())] {
                 if let (Some(hidden), Some(phone)) = (hidden, phone) {
@@ -414,7 +494,7 @@ impl App {
                 };
                 self.change(chat, &id, json!({"answers": {if mine { "me" } else { sender }: word}}));
             }
-            Err(e) => eprintln!("resposta de evento não lida: {e}"),
+            Err(e) => eprintln!("could not read the answer to an event: {e}"),
         }
     }
 
@@ -449,13 +529,38 @@ impl App {
                 let chosen: Vec<_> = result.into_iter().filter(|o| !o.voters.is_empty()).map(|o| o.name).collect();
                 self.change(chat, &id, json!({"votes": {if mine { "me" } else { sender }: chosen}}));
             }
-            Err(e) => eprintln!("voto não lido: {e}"),
+            Err(e) => eprintln!("could not read a vote: {e}"),
         }
     }
 
     async fn event(self: Arc<Self>, event: Arc<Event>, client: Arc<Client>) {
         match &*event {
-            Event::PairingQrCode(qr) => self.set("pair", Some(qr.code.clone())),
+            Event::PairingQrCode(qr) => {
+                self.state().code_until = now() + qr.timeout.as_secs() as i64;
+                self.set("pair", Some(qr.code.clone()));
+            }
+            Event::PairSuccess(_) => {
+                self.state().entering = true;
+                self.set("offline", None);
+            }
+            Event::PairError(e) => {
+                eprintln!("the phone did not link: {}", e.error);
+                self.state().entering = false;
+            }
+            // No more QR codes. Who is typing a code on the phone still may.
+            Event::PairingQrCodesExhausted(_) => {
+                self.set("pair", None);
+                if self.state().pairing.is_none() {
+                    self.turn.notify_one();
+                }
+            }
+            Event::PairingCodeRefresh(_) => {
+                self.state().pairing = None;
+                self.tell(json!({"event": "status", "status": "pair"}));
+                if self.state().code.is_none() {
+                    self.turn.notify_one();
+                }
+            }
             Event::Connected(_) => {
                 let (hidden, unknown): (Vec<Jid>, bool) = {
                     let state = self.state();
@@ -471,7 +576,7 @@ impl App {
                     let client = client.clone();
                     tokio::spawn(async move {
                         if let Err(e) = client.resync_app_state([wacore::appstate::patch_decode::WAPatchName::CriticalUnblockLow], whatsapp_rust::AppStateResyncMode::Snapshot).await {
-                            eprintln!("contatos não lidos: {e}");
+                            eprintln!("could not read the contacts: {e}");
                         }
                     });
                 }
@@ -562,7 +667,7 @@ impl App {
 
     pub fn emptied(&self, chat: &str, gone: bool) {
         if let Err(e) = self.state().store.empty(chat, gone) {
-            eprintln!("não apaguei uma conversa: {e}");
+            eprintln!("could not erase a chat: {e}");
         }
         self.save();
         self.tell(json!({"event": "chats"}));
@@ -626,18 +731,74 @@ impl App {
         }
     }
 
-    async fn serve(self: Arc<Self>, client: Arc<Client>, stream: UnixStream) -> std::io::Result<()> {
+    /// Answers any request but `events`, which keeps its line open.
+    pub async fn reply(self: &Arc<Self>, ask: &Value) -> Value {
+        match ops::answer(self, ask).await {
+            Ok(mut reply) => {
+                reply["ok"] = true.into();
+                reply
+            }
+            Err((error, message)) => json!({"ok": false, "error": error, "message": lang::say(&message, lang::wants_portuguese(ask))}),
+        }
+    }
+}
+
+/// The socket of Linux and macOS: one JSON line asks, one answers.
+#[cfg(unix)]
+mod socket {
+    use super::*;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+
+    /// Who asks is not inside a sandbox: from there a game, for example, could read the conversations or open the camera.
+    #[cfg(target_os = "linux")]
+    fn same_side(stream: &UnixStream) -> bool {
+        let space = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok();
+        let pid = stream.peer_cred().ok().and_then(|c| c.pid());
+        pid.is_some_and(|pid| space(&pid.to_string()).is_some_and(|theirs| Some(theirs) == space("self")))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn same_side(_: &UnixStream) -> bool {
+        true
+    }
+
+    pub async fn open(path: &Path) -> std::io::Result<UnixListener> {
+        // Left by a power cut. Any other file, or a program that answers, stays.
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) && UnixStream::connect(path).await.is_err() {
+            std::fs::remove_file(path)?;
+        }
+        let listener = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    }
+
+    pub async fn listen(app: Arc<App>, listener: UnixListener) {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                // Too many open files: the ones waiting are served as others end.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let app = app.clone();
+            tokio::spawn(async move { let _ = serve(app, stream).await; });
+        }
+    }
+
+    async fn serve(app: Arc<App>, stream: UnixStream) -> std::io::Result<()> {
         let allowed = same_side(&stream);
         let (read, mut write) = stream.into_split();
-        if !allowed {
-            return write.write_all(b"{\"ok\":false,\"error\":\"forbidden\",\"message\":\"Um programa isolado n\xc3\xa3o manda no WhatsApp\"}\n").await;
-        }
         let mut line = Vec::new();
         BufReader::new(read.take(LARGEST)).read_until(b'\n', &mut line).await?;
+        if !allowed {
+            let refused = json!({"ok": false, "error": "forbidden", "message": lang::say("Um programa isolado não manda no WhatsApp", lang::portuguese())});
+            return write.write_all(format!("{refused}\n").as_bytes()).await;
+        }
         let ask: Value = serde_json::from_slice(&line).unwrap_or_default();
         drop(line);
         if ask["op"] == "events" {
-            let mut events = self.events.subscribe();
+            let mut events = app.events.subscribe();
             write.write_all(b"{\"ok\":true}\n").await?;
             loop {
                 match events.recv().await {
@@ -648,124 +809,356 @@ impl App {
                 }
             }
         }
-        let reply = match ops::answer(&self, &client, &ask).await {
-            Ok(mut reply) => {
-                reply["ok"] = true.into();
-                reply
+        write.write_all(format!("{}\n", app.reply(&ask).await).as_bytes()).await
+    }
+
+    /// Asks a program opened with `FOLDER SOCKET`. False when it refused.
+    pub fn ask(line: &str, socket: &Path) -> std::io::Result<bool> {
+        use std::io::{BufRead, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+        stream.write_all(format!("{}\n", line.replace('\n', " ")).as_bytes())?;
+        let mut good = true;
+        for (i, answer) in std::io::BufReader::new(stream).lines().enumerate() {
+            let answer = answer?;
+            if i == 0 {
+                good = serde_json::from_str::<Value>(&answer).is_ok_and(|a| a["ok"] == true);
             }
-            Err((error, message)) => json!({"ok": false, "error": error, "message": message}),
-        };
-        write.write_all(format!("{reply}\n").as_bytes()).await
+            println!("{answer}");
+        }
+        Ok(good)
     }
 }
 
-const USAGE: &str = "uso: unofficial-whatsapp-api [PASTA SOCKET] | ask PEDIDO [SOCKET] | --version";
+const USAGE: &str = "\
+unofficial-whatsapp-api                      open the program, and leave it open
+unofficial-whatsapp-api login [PHONE]        log in, by the QR code or by a code typed on the phone
+unofficial-whatsapp-api page                 open the login page in the browser
+unofficial-whatsapp-api ask '{\"op\":\"help\"}'  ask something; - reads it from the standard input
+unofficial-whatsapp-api mcp [--read-only]    serve an AI (Model Context Protocol)
+unofficial-whatsapp-api info                 the address, the token and the folder, for your programs
+
+--folder FOLDER   another account     --port PORT   another port     --version";
+
+type Failed = Box<dyn std::error::Error>;
 
 fn own_folder() -> Result<PathBuf, String> {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let data = set("XDG_DATA_HOME").or_else(|| set("HOME").map(|h| h.join(".local/share")));
-    Ok(data.ok_or("falta HOME: diga a PASTA e o SOCKET")?.join(env!("CARGO_PKG_NAME")))
-}
-
-fn own_socket() -> Result<PathBuf, String> {
-    let run = std::env::var_os("XDG_RUNTIME_DIR").ok_or("falta XDG_RUNTIME_DIR: diga o SOCKET")?;
-    Ok(PathBuf::from(run).join(concat!(env!("CARGO_PKG_NAME"), ".sock")))
-}
-
-/// Asks the running program, for the terminal and for scripts. False when it refused.
-fn ask(line: &str, socket: &Path) -> std::io::Result<bool> {
-    use std::io::{BufRead, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
-    stream.write_all(format!("{}\n", line.replace('\n', " ")).as_bytes())?;
-    let mut good = true;
-    for (i, answer) in std::io::BufReader::new(stream).lines().enumerate() {
-        let answer = answer?;
-        if i == 0 {
-            good = serde_json::from_str::<Value>(&answer).is_ok_and(|a| a["ok"] == true);
-        }
-        println!("{answer}");
-    }
-    Ok(good)
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (folder, socket) = match &args[..] {
-        [] => (own_folder()?, own_socket()?),
-        [one] if one == "--version" => return Ok(println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))),
-        [one, line, rest @ ..] if one == "ask" && rest.len() < 2 => {
-            let socket = rest.first().map_or_else(own_socket, |s| Ok(PathBuf::from(s)))?;
-            std::process::exit(if ask(line.to_str().ok_or("pedido inválido")?, &socket)? { 0 } else { 1 })
-        }
-        [folder, socket] => (PathBuf::from(folder), PathBuf::from(socket)),
-        _ => return Err(USAGE.into()),
+    let data = if cfg!(windows) {
+        set("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        set("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        set("XDG_DATA_HOME").or_else(|| set("HOME").map(|h| h.join(".local/share")))
     };
-    // The keys of the account live here: only the person may read them.
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    Ok(data.ok_or("no home folder here: say which with --folder")?.join(env!("CARGO_PKG_NAME")))
+}
+
+fn make_folder(folder: &Path) -> std::io::Result<()> {
+    let mut maker = std::fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    maker.create(folder)?;
+    // The keys of the account live here: only the person may read them. On Windows the folder of the person already is so.
+    #[cfg(unix)]
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+/// The program of this account, opened now if it is not.
+fn running(folder: &Path) -> Result<http::Door, String> {
+    let find = || {
+        let lock = std::fs::File::open(folder.join("lock")).ok()?;
+        // Held by nobody: the address in the folder is of a program that ended.
+        if lock.try_lock().is_ok() {
+            return None;
+        }
+        http::Door::read(folder).filter(|d| d.answer(&json!({"op": "help"})).is_ok_and(|a| a["ok"] == true))
+    };
+    if let Some(door) = find() {
+        return Ok(door);
+    }
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new(own);
+    command.arg("--folder").arg(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // On its own: it goes on after this one ends.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x0000_0200);
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(door) = find() {
+            return Ok(door);
+        }
+        if child.try_wait().is_ok_and(|ended| ended.is_some_and(|s| !s.success())) {
+            break;
+        }
+    }
+    Err(format!("the program did not open: run {} by itself to see why", env!("CARGO_PKG_NAME")))
+}
+
+fn browse(url: &str) -> bool {
+    let (program, first) = if cfg!(windows) { ("rundll32", Some("url.dll,FileProtocolHandler")) } else if cfg!(target_os = "macos") { ("open", None) } else { ("xdg-open", None) };
+    std::process::Command::new(program).args(first).arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok()
+}
+
+/// Logs in from the terminal, and returns when the account is open.
+fn enter(folder: &Path, phone: Option<&str>) -> Result<(), Failed> {
+    let door = running(folder)?;
+    let mut now = door.answer(&match phone {
+        Some(phone) => json!({"op": "login", "phone": phone}),
+        None => json!({"op": "login"}),
+    })?;
+    let mut shown = String::new();
+    loop {
+        if now["ok"] != true {
+            return Err(now["message"].as_str().unwrap_or("it did not work").into());
+        }
+        if now["status"] == "online" {
+            return Ok(println!("Connected."));
+        }
+        if matches!(now["status"].as_str(), Some("expired" | "logged_out" | "banned" | "outdated")) {
+            return Err(format!("{}: nobody logged in. Run login again", now["status"].as_str().unwrap_or_default()).into());
+        }
+        let code = if phone.is_some() { &now["pair_code"] } else { &now["code"] }.as_str().unwrap_or_default();
+        if !code.is_empty() && code != shown {
+            shown = code.into();
+            if phone.is_some() {
+                println!("On your phone, in WhatsApp: Linked devices > Link a device > Link with phone number instead\n\n    {code}\n");
+            } else {
+                println!("{}\nOn your phone, in WhatsApp: Linked devices > Link a device. The code changes by itself.", login::blocks(code).unwrap_or_default());
+                if let Some(page) = now["page"].as_str() {
+                    println!("Or in the browser: {page}");
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        now = door.answer(&json!({"op": "status"}))?;
+    }
+}
+
+fn main() {
+    if let Err(e) = command() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn command() -> Result<(), Failed> {
+    let (mut words, mut folder, mut port, mut read_only) = (Vec::new(), None, None, false);
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--folder") => folder = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            Some("--port") => port = Some(args.next().and_then(|p| p.to_str()?.parse::<u16>().ok()).ok_or(USAGE)?),
+            Some("--read-only") => read_only = true,
+            Some("--help" | "-h") => return Ok(println!("{USAGE}")),
+            Some("--version") => return Ok(println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))),
+            _ => words.push(arg),
+        }
+    }
+    let texts: Vec<_> = words.iter().map(|w| w.to_str().unwrap_or_default()).collect();
+    let folder = || folder.clone().map_or_else(own_folder, |f| std::path::absolute(f).map_err(|e| e.to_string()));
+    let serve = |folder: &Path, open| {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let ended = runtime.block_on(run(folder, open));
+        // What is still being read or made is let go.
+        runtime.shutdown_background();
+        ended
+    };
+    match &texts[..] {
+        [] => serve(&folder()?, Open::Http(port)),
+        ["login"] => enter(&folder()?, None),
+        ["login", phone] => enter(&folder()?, Some(phone)),
+        ["page"] => {
+            let answer = running(&folder()?)?.answer(&json!({"op": "login"}))?;
+            let page = answer["page"].as_str().ok_or_else(|| answer["message"].as_str().unwrap_or("it did not work").to_string())?;
+            println!("{page}");
+            browse(page);
+            Ok(())
+        }
+        ["info"] => {
+            let folder = folder()?;
+            let door = running(&folder)?;
+            Ok(println!("{}", json!({"url": door.url(), "token": door.token, "folder": folder})))
+        }
+        ["mcp"] => Ok(mcp::run(&folder()?, read_only)?),
+        ["ask", line] => {
+            let line = if *line == "-" { std::io::read_to_string(std::io::stdin())? } else { line.to_string() };
+            let ask: Value = serde_json::from_str(&line).map_err(|e| format!("not JSON: {e}"))?;
+            let mut first = None;
+            running(&folder()?)?.ask(&ask, |line| {
+                first.get_or_insert_with(|| serde_json::from_str::<Value>(line).is_ok_and(|a| a["ok"] == true));
+                println!("{line}");
+            })?;
+            std::process::exit(i32::from(first != Some(true)))
+        }
+        #[cfg(unix)]
+        ["ask", line, socket] => std::process::exit(i32::from(!socket::ask(line, Path::new(socket))?)),
+        // The first form, which other programs use: only the socket, and it ends when nobody logs in.
+        #[cfg(unix)]
+        [_, _] => serve(Path::new(&words[0]), Open::Socket(PathBuf::from(&words[1]))),
+        _ => Err(USAGE.into()),
+    }
+}
+
+enum Open {
+    Http(Option<u16>),
+    #[cfg(unix)]
+    Socket(PathBuf),
+}
+
+/// Waits for the system to ask this program to end.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signals");
+        tokio::select! {
+            _ = stop.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn run(folder: &Path, open: Open) -> Result<(), Failed> {
+    make_folder(folder)?;
     // Two at once would throw each other out of the account.
     let lock = std::fs::File::create(folder.join("lock"))?;
     if lock.try_lock().is_err() {
-        return Err("já há um programa aberto nesta conta".into());
+        return Err("a program is already open for this account".into());
     }
-    let state = State { store: store::Store::open(&folder)?, status: "offline", code: None, call: None, video_asked: None, recent: VecDeque::new(), last_event: 0, saving: false };
-    let app = Arc::new(App { state: Mutex::new(state), events: broadcast::channel(64).0, camera: watch::channel(None).0, folder: folder.clone(), socket: socket.clone() });
-    let database = folder.join("session.db");
-    let handler = app.clone();
-    let bot = Bot::builder()
-        .with_backend(SqliteStore::open(database.to_str().ok_or("pasta com nome inválido")?).await?)
-        // In order, or a message could come before the name of who sent it.
-        .with_event_delivery(EventDelivery::BoundedConcurrent { capacity: 256, max_concurrency: 1 })
-        // Someone playing is not "online": the phone goes on ringing and notifying.
-        .with_presence_policy(PresencePolicy::Manual)
-        .on_event(move |event, client| handler.clone().event(event, client))
-        .build()
-        .await?;
-    let client = bot.client();
-
-    // Left by a power cut. Any other file, or a program that answers, stays.
-    if std::fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) && UnixStream::connect(&socket).await.is_err() {
-        std::fs::remove_file(&socket)?;
+    if folder.join(LEFT).exists() {
+        forget_in(folder);
     }
-    let listener = UnixListener::bind(&socket)?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    let mut running = bot.spawn();
-    let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else {
-                    // Too many open files: the ones waiting are served as others end.
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (door, listener) = match &open {
+        Open::Http(port) => http::Door::open(folder, *port).await.map(|(d, l)| (Some(d), Some(l)))?,
+        #[cfg(unix)]
+        Open::Socket(_) => (None, None),
+    };
+    let forever = door.is_some();
+    let state = State::new(store::Store::open(folder)?, "offline");
+    let app = Arc::new(App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(64).0, camera: watch::channel(None).0, folder: folder.into() });
+    #[cfg(unix)]
+    let socket = match open {
+        Open::Socket(path) => Some(path),
+        // Beside the HTTP address, for who already uses it. Another account has it only there.
+        Open::Http(_) => std::env::var_os("XDG_RUNTIME_DIR").filter(|_| own_folder().is_ok_and(|own| own == folder)).map(|run| PathBuf::from(run).join(concat!(env!("CARGO_PKG_NAME"), ".sock"))),
+    };
+    #[cfg(unix)]
+    if let Some(path) = &socket {
+        match socket::open(path).await {
+            Ok(listener) => drop(tokio::spawn(socket::listen(app.clone(), listener))),
+            Err(e) if forever => eprintln!("no socket at {}: {e}", path.display()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(listener) = listener {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                let (app, client) = (app.clone(), client.clone());
-                tokio::spawn(async move { let _ = app.serve(client, stream).await; });
+                let app = app.clone();
+                tokio::spawn(async move { let _ = http::serve(app, stream).await; });
             }
-            _ = stop.recv() => break,
-            _ = interrupt.recv() => break,
-            // It gave up, as when nobody reads the code: whoever asks next opens it anew.
-            _ = &mut running => {
-                let _ = std::fs::remove_file(&socket);
-                // The answer to `logout` is still on its way.
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                if app.state().status == "logged_out" {
-                    app.forget();
+        });
+    }
+    if let Some(door) = &app.door {
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() {
+            println!("WhatsApp API at {}\nLeave this open. Ctrl+C ends it.", door.url());
+            if !folder.join("list.json").exists() {
+                if let Some(page) = app.page() {
+                    println!("Log in: {page}\nOr, in another terminal: {} login", env!("CARGO_PKG_NAME"));
+                    browse(&page);
                 }
-                return Ok(());
             }
         }
     }
-    let _ = std::fs::remove_file(&socket);
-    let open = app.open_call();
-    if let Ok(call) = open {
-        call.terminate().await;
+    let ended = connect(&app, forever).await;
+    #[cfg(unix)]
+    if let Some(path) = &socket {
+        let _ = std::fs::remove_file(path);
     }
-    let _ = running.shutdown().await;
-    app.save();
-    Ok(())
+    ended
+}
+
+/// Keeps the account connected. With `forever`, a login that nobody made waits for the next one; without, the program ends.
+async fn connect(app: &Arc<App>, forever: bool) -> Result<(), Failed> {
+    let stop = stopped();
+    tokio::pin!(stop);
+    loop {
+        let database = app.folder.join("session.db");
+        let handler = app.clone();
+        let bot = Bot::builder()
+            .with_backend(SqliteStore::open(database.to_str().ok_or("the folder has an invalid name")?).await?)
+            // In order, or a message could come before the name of who sent it.
+            .with_event_delivery(EventDelivery::BoundedConcurrent { capacity: 256, max_concurrency: 1 })
+            // Someone playing is not "online": the phone goes on ringing and notifying.
+            .with_presence_policy(PresencePolicy::Manual)
+            .on_event(move |event, client| handler.clone().event(event, client))
+            .build()
+            .await?;
+        let client = bot.client();
+        app.state().again = false;
+        app.set_client(Some(client.clone()));
+        let mut running = bot.spawn();
+        let (quit, ended) = tokio::select! {
+            () = &mut stop => (true, false),
+            () = app.turn.notified() => (false, false),
+            // It gave up, as when nobody reads the code.
+            _ = &mut running => (false, true),
+        };
+        if quit {
+            if let Ok(call) = app.open_call() {
+                call.terminate().await;
+            }
+        }
+        if !ended {
+            let _ = running.shutdown().await;
+        }
+        app.save_if_known();
+        if quit {
+            return Ok(());
+        }
+        // The answer to `logout` is still on its way.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let known = client.pn().is_some();
+        drop(client);
+        if app.state().status == "logged_out" {
+            app.set_client(None);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if !forget_in(&app.folder) || !forever {
+                return Ok(());
+            }
+            let store = store::Store::open(&app.folder)?;
+            app.state().store = store;
+        } else if app.state().again {
+            continue;
+        } else if !forever {
+            return Ok(());
+        } else if known {
+            app.set("offline", None);
+            tokio::select! {
+                () = &mut stop => return Ok(()),
+                () = tokio::time::sleep(Duration::from_secs(5)) => continue,
+            }
+        } else {
+            app.set("expired", None);
+        }
+        while !app.state().again {
+            tokio::select! {
+                () = &mut stop => return Ok(()),
+                () = app.turn.notified() => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -775,8 +1168,12 @@ mod tests {
     #[test]
     fn only_who_wrote_it_corrects_a_message() {
         let folder = std::env::temp_dir().join(format!("unofficial-whatsapp-api-app-{}", std::process::id()));
-        let state = State { store: store::Store::open(&folder).unwrap(), status: "online", code: None, call: None, video_asked: None, recent: VecDeque::new(), last_event: 0, saving: false };
-        let app = App { state: Mutex::new(state), events: broadcast::channel(4).0, camera: watch::channel(None).0, folder: folder.clone(), socket: folder.join("sock") };
+        let state = State::new(store::Store::open(&folder).unwrap(), "online");
+        let door = Some(http::Door { port: 1, token: "x".into() });
+        let app = App { state: Mutex::new(state), client: Mutex::new(None), turn: Notify::new(), door, events: broadcast::channel(4).0, camera: watch::channel(None).0, folder: folder.clone() };
+        let page = app.page().unwrap();
+        let key = page.split('#').nth(1).unwrap();
+        assert!(!app.use_ticket("other") && app.use_ticket(key) && !app.use_ticket(key), "a key serves once");
         let (chat, ana, bia) = ("1@s.whatsapp.net", "1@s.whatsapp.net", "2@s.whatsapp.net");
         app.keep(chat, json!({"id": "A", "from": ana, "mine": false, "when": 1, "text": "oi", "raw": ""}), true);
         app.join("7@lid", ana);
@@ -806,7 +1203,7 @@ mod tests {
         assert!(!seen.to_string().contains("raw"), "what is told has no protocol in it");
         assert_eq!(app.changes(99)["lost"], true, "the program started again");
         std::fs::write(folder.join("mine.txt"), "of the person").unwrap();
-        forget_in(&folder);
+        assert!(forget_in(&folder) && !folder.join(LEFT).exists());
         assert!(!folder.join("chats").exists() && folder.join("mine.txt").exists(), "leaving takes only what is ours");
         std::fs::remove_dir_all(folder).unwrap();
     }

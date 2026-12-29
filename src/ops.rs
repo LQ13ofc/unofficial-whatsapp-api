@@ -1,6 +1,6 @@
 //! What can be asked. `help` answers with the table below, so that a screen or a site can be built from it.
 
-use crate::{Answer, App, CALLS, Call, Problem, STATUS, bad, failed, is_group, media, now, pack, sound, unpack, video};
+use crate::{Answer, App, CALLS, Call, Problem, STATUS, bad, failed, is_group, lang, login, media, now, pack, sound, unpack, video};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -9,7 +9,6 @@ use wacore::iq::privacy::{PrivacyCategory, PrivacyValue};
 use wacore::types::group_call::CallLinkMedia;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
 use waproto::{proto, whatsapp as wa};
-use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::voip::CallHandle;
 use whatsapp_rust::{
@@ -17,99 +16,319 @@ use whatsapp_rust::{
     PinDuration, PreviousDescription, RevokeType, wacore, waproto,
 };
 
-/// Name, fields (`?` may be left out) and what it does.
-pub const OPS: &[(&str, &str, &str)] = &[
-    ("help", "", "Esta lista e a versão"),
-    ("status", "", "Estado da conexão, código do QR, não lidas e ligação em curso"),
-    ("events", "", "Mantém a linha aberta com os avisos. Só direto no socket"),
-    ("changes", "since", "Avisos depois de um número. `lost`: leia as listas de novo"),
-    ("pair", "phone", "Código de 8 letras para entrar sem QR, digitado no celular"),
-    ("logout", "", "Desvincula e apaga tudo daqui"),
-    ("chats", "archived?", "Conversas, da mais nova à mais antiga, as fixadas antes"),
-    ("messages", "chat, limit?, before?", "Mensagens de uma conversa"),
-    ("older", "chat", "Pede ao celular 50 mensagens mais antigas; elas chegam depois, com o aviso `chats`"),
-    ("search", "text, chat?", "Procura nas mensagens guardadas"),
-    ("starred", "", "Mensagens com estrela"),
-    ("send", "chat, text, reply?, mentions?", "Texto"),
-    ("send_file", "chat, file, kind?, caption?, reply?, view_once?", "Arquivo. kind: image, video, gif, audio, voice, sticker, document"),
-    ("send_location", "chat, latitude, longitude, name?", "Lugar"),
-    ("send_contact", "chat, name, phone", "Contato"),
-    ("send_poll", "chat, question, options, max?", "Enquete"),
-    ("vote", "chat, id, options", "Vota numa enquete; lista vazia retira o voto"),
-    ("send_event", "chat, name, start, end?, description?, place?, link?", "Evento, com as horas em segundos"),
-    ("event_reply", "chat, id, answer", "Responde a um evento. answer: going, maybe, not_going"),
-    ("schedule", "chat, text, when", "Texto para uma hora marcada, em segundos"),
-    ("react", "chat, id, emoji", "Reage; emoji vazio retira"),
-    ("edit", "chat, id, text", "Corrige um texto seu"),
-    ("delete", "chat, id, everyone?", "Apaga para você ou para todos"),
-    ("forward", "chat, id, to", "Encaminha"),
-    ("star", "chat, id, on", "Estrela"),
-    ("pin_message", "chat, id, on, days?", "Fixa na conversa por 1, 7 ou 30 dias"),
-    ("download", "chat, id", "Baixa o arquivo de uma mensagem"),
-    ("upload", "name, data, append?", "Guarda um pedaço de arquivo, em Base64, para enviar depois"),
-    ("files_clear", "", "Apaga os arquivos baixados e enviados"),
-    ("read", "chat", "Marca como lida"),
-    ("unread", "chat", "Marca como não lida"),
-    ("played", "chat, id", "Diz que o áudio foi ouvido"),
-    ("typing", "chat, state", "state: composing, recording, paused"),
-    ("archive", "chat, on", "Arquiva"),
-    ("pin", "chat, on", "Fixa no alto da lista"),
-    ("mute", "chat, seconds", "Silencia: segundos, -1 para sempre, 0 volta"),
-    ("clear", "chat", "Apaga as mensagens da conversa"),
-    ("remove_chat", "chat", "Apaga a conversa"),
-    ("disappearing", "chat?, seconds", "Mensagens temporárias; sem chat, vale para conversas novas"),
-    ("contacts", "", "Sua lista de contatos"),
-    ("check", "phones", "Diz quais números têm WhatsApp"),
-    ("person", "chat", "Recado, foto e números de uma pessoa ou grupo"),
-    ("watch", "chat, on", "Avisa quando a pessoa fica online"),
-    ("available", "on", "Aparecer online"),
-    ("save_contact", "chat, name", "Guarda um contato"),
-    ("remove_contact", "chat", "Tira um contato"),
-    ("block", "chat, on", "Bloqueia"),
-    ("blocked", "", "Bloqueados"),
-    ("groups", "", "Grupos de que participa"),
-    ("group", "chat", "Dados e participantes de um grupo"),
-    ("group_create", "name, people", "Cria um grupo"),
-    ("group_set", "chat, name?, description?, picture?, locked?, announce?, approval?, everyone_adds?", "Muda um grupo"),
-    ("group_people", "chat, action, people", "action: add, remove, promote, demote, approve, reject"),
-    ("group_requests", "chat", "Quem pediu para entrar"),
-    ("group_link", "chat, reset?", "Link de convite"),
-    ("group_join", "link", "Entra por um link"),
-    ("group_leave", "chat", "Sai"),
-    ("communities", "", "Comunidades de que participa"),
-    ("community", "chat", "Grupos de uma comunidade"),
-    ("community_create", "name, description?", "Cria uma comunidade"),
-    ("community_group", "chat, name, people", "Cria um grupo dentro dela"),
-    ("community_link", "chat, group, on", "Põe ou tira um grupo que já existe"),
-    ("community_join", "chat, group", "Entra num grupo dela"),
-    ("community_end", "chat", "Desfaz a comunidade; os grupos ficam"),
-    ("labels", "", "Listas e etiquetas, com as conversas de cada uma"),
-    ("label_set", "name, id?, color?", "Cria ou muda uma etiqueta"),
-    ("label_remove", "id", "Apaga uma etiqueta"),
-    ("label", "chat, id, on", "Põe ou tira a etiqueta de uma conversa"),
-    ("catalog", "chat, after?", "Produtos de uma loja"),
-    ("profile", "", "Seu nome e números"),
-    ("profile_set", "name?, about?, picture?", "Muda seu perfil; picture vazio tira a foto"),
-    ("privacy", "", "Ajustes de privacidade"),
-    ("privacy_set", "what, who", "what: last, online, profile, status, groupadd, readreceipts, calladd, messages. who: all, contacts, none, match_last_seen, known"),
-    ("statuses", "", "Status dos contatos nas últimas 24 horas"),
-    ("status_send", "text?, file?, caption?", "Publica um status para os seus contatos"),
-    ("status_delete", "id", "Apaga um status seu"),
-    ("channels", "", "Canais que segue"),
-    ("channel_find", "link", "Acha um canal pelo link"),
-    ("channel_follow", "chat, on", "Segue ou deixa um canal"),
-    ("channel_messages", "chat, limit?", "Mensagens de um canal"),
-    ("calls", "", "Ligações feitas, recebidas e perdidas"),
-    ("call", "chat?, people?, link?, video?", "Liga para uma pessoa, um grupo, várias pessoas ou um link"),
-    ("answer", "video?", "Atende"),
-    ("hangup", "", "Desliga ou recusa"),
-    ("microphone", "on", "Liga ou cala o microfone"),
-    ("video", "on", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz"),
-    ("camera", "on, device?", "Mostra a câmera ou uma imagem escura. device: /dev/video0"),
-    ("invite", "chat", "Chama mais alguém para a ligação"),
-    ("hand", "on", "Levanta a mão numa ligação em grupo"),
-    ("call_link", "video?", "Cria um link de ligação"),
+/// One of the things that can be asked.
+pub struct Op {
+    pub name: &'static str,
+    /// `?` may be left out.
+    pub fields: &'static str,
+    pub portuguese: &'static str,
+    pub english: &'static str,
+    /// What the answer has besides `ok`.
+    pub answers: &'static str,
+}
+
+const fn op(name: &'static str, fields: &'static str, portuguese: &'static str, english: &'static str, answers: &'static str) -> Op {
+    Op { name, fields, portuguese, english, answers }
+}
+
+pub const OPS: &[Op] = &[
+    op("help", "", "Esta lista e a versão",
+        "This list and the version", "`version`, `ops` (`op`, `fields`, `does`, `answers`)"),
+    op("status", "image?", "Estado da conexão, código do QR, não lidas e ligação em curso",
+        "State of the connection, unread messages and the open call", "`status`, `unread`, `call`, and while logging in `code`, `expires`, `pair_code`, `pair_expires`, `entering`"),
+    op("events", "", "Mantém a linha aberta e dá cada aviso na hora",
+        "Keeps the line open and gives each event as it happens", "One event per line"),
+    op("changes", "since", "Avisos depois de um número. `lost`: leia as listas de novo",
+        "Events after a number, for who cannot keep a line open. With lost, read the lists again", "`last`, `lost`, `events`"),
+    op("login", "phone?", "Começa a entrar, ou continua: dá o código QR e, com phone, o código de 8 letras para digitar no celular. Depois, peça status até vir online",
+        "Starts logging in, or goes on with it: gives the QR code and, with phone, the 8-letter code to type on the phone. Then ask status until it says online", "The same as `status`, and `svg` (the QR drawn) and `page` (a login page for the browser, opened once)"),
+    op("pair", "phone", "Código de 8 letras para entrar sem QR. O mesmo que login com phone",
+        "The 8-letter code to log in without the QR. The same as login with phone", "`code`"),
+    op("logout", "", "Desvincula e apaga tudo daqui",
+        "Unlinks this device and erases everything kept here", "`unlinked`: false if WhatsApp did not confirm, and the device has to be removed on the phone"),
+    op("chats", "archived?", "Conversas, da mais nova à mais antiga, as fixadas antes",
+        "Chats, newest first, the pinned ones before", "`chats`: list of Chat"),
+    op("messages", "chat, limit?, before?", "Mensagens de uma conversa",
+        "Messages of a chat, oldest first", "`messages`: list of Message"),
+    op("older", "chat", "Pede ao celular 50 mensagens mais antigas; elas chegam depois, com o aviso `chats`",
+        "Asks the phone for 50 older messages; they arrive later, with the event chats", ""),
+    op("search", "text, chat?", "Procura nas mensagens guardadas",
+        "Looks in the messages kept here", "`messages`: list of Message, with `chat`"),
+    op("starred", "", "Mensagens com estrela",
+        "Starred messages", "`messages`: list of Message, with `chat`"),
+    op("send", "chat, text, reply?, mentions?", "Texto",
+        "Sends a text", "`id`"),
+    op("send_file", "chat, file, kind?, caption?, reply?, view_once?", "Arquivo. kind: image, video, gif, audio, voice, sticker, document",
+        "Sends a file. kind: image, video, gif, audio, voice, sticker, document; without it, goes by the name", "`id`"),
+    op("send_location", "chat, latitude, longitude, name?", "Lugar",
+        "Sends a place", "`id`"),
+    op("send_contact", "chat, name, phone", "Contato",
+        "Sends a contact", "`id`"),
+    op("send_poll", "chat, question, options, max?", "Enquete",
+        "Sends a poll. max: how many options each person may choose", "`id`"),
+    op("vote", "chat, id, options", "Vota numa enquete; lista vazia retira o voto",
+        "Votes in a poll; an empty list takes the vote back", ""),
+    op("send_event", "chat, name, start, end?, description?, place?, link?", "Evento, com as horas em segundos",
+        "Sends an event, with the times in seconds", "`id`"),
+    op("event_reply", "chat, id, answer", "Responde a um evento. answer: going, maybe, not_going",
+        "Answers an event. answer: going, maybe, not_going", ""),
+    op("schedule", "chat, text, when", "Texto para uma hora marcada, em segundos",
+        "Sends a text at a given time, in seconds", "`id`, `when`"),
+    op("react", "chat, id, emoji", "Reage; emoji vazio retira",
+        "Reacts to a message; an empty emoji takes it back", ""),
+    op("edit", "chat, id, text", "Corrige um texto seu",
+        "Corrects a text of yours", ""),
+    op("delete", "chat, id, everyone?", "Apaga para você ou para todos",
+        "Deletes a message for you, or for everyone", ""),
+    op("forward", "chat, id, to", "Encaminha",
+        "Forwards a message to another chat", "`id`"),
+    op("star", "chat, id, on", "Estrela",
+        "Stars a message", ""),
+    op("pin_message", "chat, id, on, days?", "Fixa na conversa por 1, 7 ou 30 dias",
+        "Pins a message in the chat for 1, 7 or 30 days", ""),
+    op("download", "chat, id", "Baixa o arquivo de uma mensagem",
+        "Brings the file of a message", "`file` (its name here), `path`"),
+    op("upload", "name, data, append?", "Guarda um pedaço de arquivo, em Base64, para enviar depois",
+        "Keeps a piece of a file, in Base64, to send later", "`file`, `size`"),
+    op("files_clear", "", "Apaga os arquivos baixados e enviados",
+        "Erases the files brought and uploaded", ""),
+    op("read", "chat", "Marca como lida",
+        "Marks a chat as read", ""),
+    op("unread", "chat", "Marca como não lida",
+        "Marks a chat as unread", ""),
+    op("played", "chat, id", "Diz que o áudio foi ouvido",
+        "Tells that a voice message was heard", ""),
+    op("typing", "chat, state", "state: composing, recording, paused",
+        "Shows that you are typing. state: composing, recording, paused", ""),
+    op("archive", "chat, on", "Arquiva",
+        "Archives a chat", ""),
+    op("pin", "chat, on", "Fixa no alto da lista",
+        "Pins a chat at the top of the list", ""),
+    op("mute", "chat, seconds", "Silencia: segundos, -1 para sempre, 0 volta",
+        "Mutes a chat for some seconds; -1 is always, 0 unmutes", ""),
+    op("clear", "chat", "Apaga as mensagens da conversa",
+        "Erases the messages of a chat", ""),
+    op("remove_chat", "chat", "Apaga a conversa",
+        "Erases a chat", ""),
+    op("disappearing", "chat?, seconds", "Mensagens temporárias; sem chat, vale para conversas novas",
+        "Disappearing messages; without chat, for new chats. seconds: 0, 86400, 604800, 7776000", ""),
+    op("contacts", "", "Sua lista de contatos",
+        "Your contacts", "`people`: `chat`, `name`"),
+    op("check", "phones", "Diz quais números têm WhatsApp",
+        "Tells which numbers are on WhatsApp", "`people`: `chat`, `exists`, `business`"),
+    op("person", "chat", "Recado, foto e números de uma pessoa ou grupo",
+        "About, picture and numbers of a person or group", "`chat`, `name`, `picture` (address), `about`, `business`, `phone`"),
+    op("watch", "chat, on", "Avisa quando a pessoa fica online",
+        "Tells with the event presence when the person is online", ""),
+    op("available", "on", "Aparecer online",
+        "Appear online", ""),
+    op("save_contact", "chat, name", "Guarda um contato",
+        "Saves a contact", ""),
+    op("remove_contact", "chat", "Tira um contato",
+        "Removes a contact", ""),
+    op("block", "chat, on", "Bloqueia",
+        "Blocks a person", ""),
+    op("blocked", "", "Bloqueados",
+        "Blocked people", "`people`: `chat`, `name`"),
+    op("groups", "", "Grupos de que participa",
+        "Groups you are in", "`groups`: `chat`, `name`, `people` (how many)"),
+    op("group", "chat", "Dados e participantes de um grupo",
+        "Details and people of a group", "`chat`, `name`, `description`, `created`, `people`: `chat`, `name`, `phone`, `admin`"),
+    op("group_create", "name, people", "Cria um grupo",
+        "Creates a group", "`chat`"),
+    op("group_set", "chat, name?, description?, picture?, locked?, announce?, approval?, everyone_adds?", "Muda um grupo",
+        "Changes a group; an empty picture or description takes it out", ""),
+    op("group_people", "chat, action, people", "action: add, remove, promote, demote, approve, reject",
+        "Changes the people of a group. action: add, remove, promote, demote, approve, reject", "`people`: `chat`, `error`"),
+    op("group_requests", "chat", "Quem pediu para entrar",
+        "Who asked to join", "`people`: `chat`, `name`, `when`"),
+    op("group_link", "chat, reset?", "Link de convite",
+        "Invite link; reset makes a new one", "`link`"),
+    op("group_join", "link", "Entra por um link",
+        "Joins by a link", ""),
+    op("group_leave", "chat", "Sai",
+        "Leaves a group", ""),
+    op("communities", "", "Comunidades de que participa",
+        "Communities you are in", "`communities`: `chat`, `name`"),
+    op("community", "chat", "Grupos de uma comunidade",
+        "Groups of a community", "`groups`: `chat`, `name`, `people`, `announcements`"),
+    op("community_create", "name, description?", "Cria uma comunidade",
+        "Creates a community", "`chat`"),
+    op("community_group", "chat, name, people", "Cria um grupo dentro dela",
+        "Creates a group inside a community", "`chat`"),
+    op("community_link", "chat, group, on", "Põe ou tira um grupo que já existe",
+        "Puts an existing group in a community, or takes it out", ""),
+    op("community_join", "chat, group", "Entra num grupo dela",
+        "Joins a group of a community", ""),
+    op("community_end", "chat", "Desfaz a comunidade; os grupos ficam",
+        "Ends a community; its groups stay", ""),
+    op("labels", "", "Listas e etiquetas, com as conversas de cada uma",
+        "Lists and labels, with the chats of each", "`labels`: `id`, `name`, `color`, `chats`"),
+    op("label_set", "name, id?, color?", "Cria ou muda uma etiqueta",
+        "Creates or changes a label", "`id`"),
+    op("label_remove", "id", "Apaga uma etiqueta",
+        "Erases a label", ""),
+    op("label", "chat, id, on", "Põe ou tira a etiqueta de uma conversa",
+        "Puts a label on a chat, or takes it off", ""),
+    op("catalog", "chat, after?", "Produtos de uma loja",
+        "Products of a shop", "`products`: `id`, `name`, `description`, `link`, `price` (`value`, `currency`); `after` for the next page"),
+    op("profile", "", "Seu nome e números",
+        "Your name and numbers", "`name`, `phone`, `chat`"),
+    op("profile_set", "name?, about?, picture?", "Muda seu perfil; picture vazio tira a foto",
+        "Changes your profile; an empty picture takes it out", ""),
+    op("privacy", "", "Ajustes de privacidade",
+        "Privacy settings", "`privacy`: each setting and who sees it"),
+    op("privacy_set", "what, who", "what: last, online, profile, status, groupadd, readreceipts, calladd, messages. who: all, contacts, none, match_last_seen, known",
+        "Changes a privacy setting. what: last, online, profile, status, groupadd, readreceipts, calladd, messages. who: all, contacts, none, match_last_seen, known", ""),
+    op("statuses", "", "Status dos contatos nas últimas 24 horas",
+        "Status updates of your contacts in the last 24 hours", "`messages`: list of Message, with `chat`"),
+    op("status_send", "text?, file?, caption?", "Publica um status para os seus contatos",
+        "Posts a status update to your contacts", "`id`"),
+    op("status_delete", "id", "Apaga um status seu",
+        "Erases a status update of yours", ""),
+    op("channels", "", "Canais que segue",
+        "Channels you follow", "`channels`: list of Channel"),
+    op("channel_find", "link", "Acha um canal pelo link",
+        "Finds a channel by its link", "Channel"),
+    op("channel_follow", "chat, on", "Segue ou deixa um canal",
+        "Follows or leaves a channel", ""),
+    op("channel_messages", "chat, limit?", "Mensagens de um canal",
+        "Messages of a channel", "`messages`: list of Message, without `from`"),
+    op("calls", "", "Ligações feitas, recebidas e perdidas",
+        "Calls made, answered and missed", "`calls`: list of Message, with `kind` made, answered or missed, and `seconds`"),
+    op("call", "chat?, people?, link?, video?", "Liga para uma pessoa, um grupo, várias pessoas ou um link",
+        "Calls a person, a group, several people or a link", "The same as `status`"),
+    op("answer", "video?", "Atende",
+        "Answers the call", "The same as `status`"),
+    op("hangup", "", "Desliga ou recusa",
+        "Ends or refuses the call", ""),
+    op("microphone", "on", "Liga ou cala o microfone",
+        "Turns the microphone on or off", "The same as `status`"),
+    op("video", "on", "Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz",
+        "Turns video on, accepts the video of the other side, or goes back to voice", "The same as `status`"),
+    op("camera", "on, device?", "Mostra a câmera ou uma imagem escura. device: /dev/video0",
+        "Shows the camera, or a dark picture. device: /dev/video0", "The same as `status`"),
+    op("invite", "chat", "Chama mais alguém para a ligação",
+        "Calls one more person into the call", ""),
+    op("hand", "on", "Levanta a mão numa ligação em grupo",
+        "Raises your hand in a group call", ""),
+    op("call_link", "video?", "Cria um link de ligação",
+        "Creates a call link", "`link`"),
 ];
+
+/// Those that change nothing: not here, not on WhatsApp, and that nobody else sees.
+const READS: &[&str] = &["help", "status", "events", "changes", "chats", "messages", "search", "starred", "contacts", "check", "person", "blocked", "groups", "group", "group_requests", "communities", "community", "labels", "catalog", "profile", "privacy", "statuses", "channels", "channel_find", "channel_messages", "calls", "download"];
+
+pub fn reads(op: &str) -> bool {
+    READS.contains(&op)
+}
+
+pub fn known(op: &str) -> bool {
+    OPS.iter().any(|o| o.name == op)
+}
+
+/// Each field: its type and what it is.
+pub const FIELDS: &[(&str, &str, &str)] = &[
+    ("chat", "string", "Id of a chat, as chats gives it, or a phone number with the country code"),
+    ("id", "string", "Id of a message, or of a label"),
+    ("text", "string", "The text"),
+    ("limit", "integer", "How many at most"),
+    ("before", "string", "Only messages older than this id"),
+    ("since", "integer", "The last number seen; 0 to begin"),
+    ("image", "boolean", "Also give the QR drawn, as svg"),
+    ("phone", "string", "Phone number with the country code, as in 14155550123"),
+    ("phones", "array", "Phone numbers with the country code"),
+    ("people", "array", "Ids or phone numbers of people"),
+    ("mentions", "array", "Ids or phone numbers of who the text names with @"),
+    ("reply", "string", "Id of the message being answered"),
+    ("file", "string", "Whole path of a file of this PC, or the name of one given to upload"),
+    ("kind", "string", "image, video, gif, audio, voice, sticker or document"),
+    ("caption", "string", "Text under the file"),
+    ("view_once", "boolean", "It can be opened only once"),
+    ("latitude", "number", "In degrees"),
+    ("longitude", "number", "In degrees"),
+    ("name", "string", "The name"),
+    ("question", "string", "The question"),
+    ("options", "array", "The options"),
+    ("max", "integer", "How many options may be chosen"),
+    ("start", "integer", "Time, in seconds since 1970"),
+    ("end", "integer", "Time, in seconds since 1970"),
+    ("when", "integer", "Time, in seconds since 1970"),
+    ("description", "string", "The description"),
+    ("place", "string", "Name of the place"),
+    ("link", "string", "The link"),
+    ("answer", "string", "going, maybe or not_going"),
+    ("emoji", "string", "One emoji"),
+    ("everyone", "boolean", "For everyone, and not only for you"),
+    ("to", "string", "The chat it goes to"),
+    ("on", "boolean", "true to do it, false to undo it"),
+    ("days", "integer", "1, 7 or 30"),
+    ("data", "string", "Up to 5 MB, in Base64"),
+    ("append", "boolean", "Put after what was already given"),
+    ("state", "string", "composing, recording or paused"),
+    ("archived", "boolean", "The archived ones"),
+    ("seconds", "integer", "How long"),
+    ("picture", "string", "A file, as in file; empty takes the picture out"),
+    ("locked", "boolean", "Only administrators change the group"),
+    ("announce", "boolean", "Only administrators write"),
+    ("approval", "boolean", "Administrators approve who joins"),
+    ("everyone_adds", "boolean", "Anyone may add people"),
+    ("action", "string", "add, remove, promote, demote, approve or reject"),
+    ("reset", "boolean", "Make a new link; the old one stops working"),
+    ("group", "string", "Id of the group"),
+    ("color", "integer", "Number of the color"),
+    ("after", "string", "The after of the last answer"),
+    ("about", "string", "Your about text"),
+    ("what", "string", "Which setting"),
+    ("who", "string", "Who sees it"),
+    ("video", "boolean", "With video"),
+    ("device", "string", "The camera, on Linux: /dev/video0"),
+];
+
+/// The fields of an operation as a JSON Schema.
+pub fn schema(op: &Op) -> Value {
+    let (mut fields, mut needed) = (serde_json::Map::new(), Vec::new());
+    for field in op.fields.split(", ").filter(|f| !f.is_empty()) {
+        let name = field.trim_end_matches('?');
+        let (_, kind, about) = FIELDS.iter().find(|(n, ..)| *n == name).unwrap_or(&("", "string", ""));
+        let mut one = json!({"type": kind, "description": about});
+        if *kind == "array" {
+            one["items"] = json!({"type": "string"});
+        }
+        fields.insert(name.into(), one);
+        if name == field {
+            needed.push(name);
+        }
+    }
+    json!({"type": "object", "properties": fields, "required": needed})
+}
+
+/// The HTTP address described for other tools (OpenAPI 3.1).
+pub fn openapi(url: &str) -> Value {
+    let paths: serde_json::Map<_, _> = OPS.iter().filter(|o| o.name != "events").map(|o| {
+        let answers = if o.answers.is_empty() { "`ok`".to_string() } else { format!("`ok`, and: {}", o.answers) };
+        (format!("/v1/{}", o.name), json!({"post": {
+            "operationId": o.name,
+            "summary": o.english,
+            "requestBody": {"required": true, "content": {"application/json": {"schema": schema(o)}}},
+            "responses": {
+                "200": {"description": answers, "content": {"application/json": {"schema": {"type": "object"}}}},
+                "default": {"description": "It was not done", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+            },
+        }}))
+    }).collect();
+    json!({
+        "openapi": "3.1.0",
+        "info": {"title": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION"), "description": env!("CARGO_PKG_DESCRIPTION")},
+        "servers": [{"url": url}],
+        "security": [{"token": []}],
+        "paths": paths,
+        "components": {
+            "securitySchemes": {"token": {"type": "http", "scheme": "bearer"}},
+            "schemas": {"Error": {"type": "object", "properties": {"ok": {"const": false}, "error": {"type": "string"}, "message": {"type": "string"}}, "required": ["ok", "error", "message"]}},
+        },
+    })
+}
 
 /// A message as it is given out: with the name of who sent it, and without what only this program needs.
 pub fn shown(store: &crate::store::Store, mut message: Value) -> Value {
@@ -253,6 +472,19 @@ impl App {
     }
 }
 
+/// The state, without a code that went with its connection: another one is coming.
+fn status(app: &App, image: bool) -> Value {
+    let mut status = app.status();
+    if status["status"] == "pair" && !app.client().is_some_and(|c| c.is_socket_connected()) {
+        status["status"] = "offline".into();
+        status["code"] = Value::Null;
+    }
+    if image {
+        status["svg"] = status["code"].as_str().and_then(login::svg).into();
+    }
+    status
+}
+
 fn overview(all: Vec<Value>, key: &str) -> Value {
     json!({key: all})
 }
@@ -262,11 +494,11 @@ type Started = Result<CallHandle, Problem>;
 /// Starts any of the kinds of call with its sound and, when asked, its picture.
 macro_rules! start {
     ($app:expr, $call:expr, $video:expr) => {{
-        let (microphone, speaker) = sound::open().await.map_err(failed)?;
+        let (microphone, speaker) = sound::open().await?;
         let call = $call.audio(microphone, speaker);
         let started: Started = if $video {
             let _ = $app.camera.send(video::camera());
-            let (camera, screen) = video::open($app.camera.subscribe()).map_err(failed)?;
+            let (camera, screen) = video::open($app.camera.subscribe())?;
             call.video(camera, screen).start().await.map_err(failed)
         } else {
             call.start().await.map_err(failed)
@@ -307,7 +539,35 @@ fn audience(app: &App) -> Result<Vec<Jid>, Problem> {
     if people.is_empty() { Err(("not_found", "Nenhum contato para ver o status".into())) } else { Ok(people) }
 }
 
-pub async fn answer(app: &Arc<App>, client: &Arc<Client>, ask: &Value) -> Answer {
+pub async fn answer(app: &Arc<App>, ask: &Value) -> Answer {
+    let op = ask["op"].as_str().unwrap_or_default();
+    if !known(op) {
+        return Err(bad("Pedido desconhecido. {\"op\":\"help\"} lista todos"));
+    }
+    // These work before there is an account.
+    match op {
+        "help" => {
+            let portuguese = lang::wants_portuguese(ask);
+            let ops: Vec<_> = OPS.iter().map(|o| json!({"op": o.name, "fields": o.fields, "does": if portuguese { o.portuguese } else { o.english }, "answers": o.answers})).collect();
+            return Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ops": ops}));
+        }
+        "status" => return Ok(status(app, ask["image"] == true)),
+        "login" => {
+            login::begin(app, ask["phone"].as_str().filter(|p| !p.trim().is_empty())).await?;
+            let mut now = status(app, true);
+            now["page"] = app.page().into();
+            return Ok(now);
+        }
+        "pair" => {
+            let now = login::begin(app, Some(Ask(ask).text("phone")?)).await?;
+            return if now["pair_code"].is_string() { Ok(json!({"code": now["pair_code"]})) } else { Err(("busy", "O WhatsApp já está conectado".into())) };
+        }
+        "changes" => return Ok(app.changes(ask["since"].as_u64().unwrap_or(0))),
+        _ => {}
+    }
+    let Some(client) = &app.client() else {
+        return Err(("offline", "Ninguém entrou nesta conta: use login".into()));
+    };
     let mut ask = ask.clone();
     // The two ids of a person lead to the same chat.
     if let Some(chat) = ask["chat"].as_str().and_then(|c| jid(c).ok()) {
@@ -315,34 +575,11 @@ pub async fn answer(app: &Arc<App>, client: &Arc<Client>, ask: &Value) -> Answer
     }
     let ask = &Ask(&ask);
     let op = ask.0["op"].as_str().unwrap_or_default();
-    let local = matches!(op, "help" | "status" | "changes" | "chats" | "messages" | "contacts" | "search" | "starred" | "statuses" | "calls" | "upload" | "files_clear" | "pair" | "logout");
-    if !local && OPS.iter().any(|(name, ..)| *name == op) && app.state().status != "online" {
+    let local = matches!(op, "chats" | "messages" | "contacts" | "search" | "starred" | "statuses" | "calls" | "upload" | "files_clear" | "logout");
+    if !local && app.state().status != "online" {
         return Err(("offline", "O WhatsApp não está conectado".into()));
     }
     match op {
-        "help" => Ok(json!({"version": env!("CARGO_PKG_VERSION"), "ops": OPS.iter().map(|(op, fields, does)| json!({"op": op, "fields": fields, "does": does})).collect::<Vec<_>>()})),
-        "status" => {
-            let mut status = app.status();
-            if status["status"] == "pair" && !client.is_socket_connected() {
-                // This code went with the connection: another one is coming.
-                status["status"] = "offline".into();
-                status["code"] = Value::Null;
-            }
-            Ok(status)
-        }
-        "changes" => Ok(app.changes(ask.0["since"].as_u64().unwrap_or(0))),
-        "pair" => {
-            let phone: String = ask.text("phone")?.chars().filter(char::is_ascii_digit).collect();
-            let options = PairCodeOptions { phone_number: phone, ..Default::default() };
-            // The server drops who waits long to enter, and the connection takes a moment to come back.
-            for _ in 0..40 {
-                if client.is_socket_connected() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            Ok(json!({"code": client.pair_with_code(options).await.map_err(failed)?}))
-        }
         "logout" => {
             app.set("logged_out", None);
             let report = client.logout().await;
@@ -1077,7 +1314,7 @@ pub async fn answer(app: &Arc<App>, client: &Arc<Client>, ask: &Value) -> Answer
                 return Err(("busy", "A ligação já é de vídeo".into()));
             }
             let _ = app.camera.send(video::camera());
-            let (camera, screen) = video::open(app.camera.subscribe()).map_err(failed)?;
+            let (camera, screen) = video::open(app.camera.subscribe())?;
             let asked = app.state().video_asked.take();
             match asked {
                 Some(token) => call.accept_video(token, camera, screen).await,
@@ -1089,7 +1326,7 @@ pub async fn answer(app: &Arc<App>, client: &Arc<Client>, ask: &Value) -> Answer
             app.open_call()?;
             let device = match ask.maybe("device") {
                 Some(device) if device.strip_prefix("/dev/video").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => Some(device.to_string()),
-                Some(_) => return Err(bad("device: /dev/video0, /dev/video1…")),
+                Some(_) => return Err(bad("device: /dev/video0, /dev/video1...")),
                 None => video::camera(),
             };
             let on = ask.on("on")?;
@@ -1128,12 +1365,54 @@ mod tests {
     fn every_request_is_in_the_help() {
         let text = include_str!("ops.rs");
         let body = &text[text.find("pub async fn answer(").unwrap()..text.find("fn channel(").unwrap()];
-        for (op, ..) in OPS {
-            assert!(*op == "events" || body.matches(&format!("\"{op}\"")).count() >= 1, "{op} is not answered");
+        for o in OPS {
+            assert!(o.name == "events" || body.contains(&format!("\"{}\"", o.name)), "{} is not answered", o.name);
+            for field in o.fields.split(", ").filter(|f| !f.is_empty()) {
+                assert!(FIELDS.iter().any(|(name, ..)| *name == field.trim_end_matches('?')), "{field} is not described");
+            }
         }
         for line in body.lines().filter(|l| l.starts_with("        \"") && l.contains("=>")) {
             for op in line.split("=>").next().unwrap().split('|').map(|o| o.trim().trim_matches('"')) {
-                assert!(OPS.iter().any(|(name, ..)| *name == op), "{op} is not in the help");
+                assert!(known(op), "{op} is not in the help");
+            }
+        }
+        assert!(READS.iter().all(|op| known(op)));
+        let api = openapi("http://127.0.0.1:1");
+        assert_eq!(api["paths"]["/v1/send"]["post"]["requestBody"]["content"]["application/json"]["schema"]["required"], json!(["chat", "text"]));
+    }
+
+    /// The tables of the two references are made from the ones above. `UPDATE_DOCS=1 cargo test` writes them.
+    #[test]
+    fn the_reference_is_up_to_date() {
+        const MARKS: (&str, &str) = ("<!-- operations -->\n", "<!-- end of operations -->");
+        const PARTS: &[(&str, &str, &str)] = &[
+            ("help", "Connection", "Conexão"), ("chats", "Chats and messages", "Conversas e mensagens"), ("send", "Sending", "Enviar"),
+            ("react", "Acting on a message", "Agir numa mensagem"), ("download", "Files", "Arquivos"), ("read", "Chat settings", "Conversa"),
+            ("contacts", "People", "Pessoas"), ("groups", "Groups", "Grupos"), ("communities", "Communities, labels and shops", "Comunidades, etiquetas e lojas"),
+            ("profile", "Profile and privacy", "Perfil e privacidade"), ("statuses", "Status and channels", "Status e canais"), ("calls", "Calls", "Ligações"),
+        ];
+        for (path, portuguese) in [("docs/api.md", false), ("docs/api.pt-BR.md", true)] {
+            let mut made = String::new();
+            for o in OPS {
+                if let Some((_, english, own)) = PARTS.iter().find(|(first, ..)| *first == o.name) {
+                    let head = if portuguese { "| Pedido | Campos | O que faz | Resposta |" } else { "| Operation | Fields | What it does | Answer |" };
+                    made += &format!("\n### {}\n\n{head}\n| --- | --- | --- | --- |\n", if portuguese { own } else { english });
+                }
+                let fields: Vec<_> = o.fields.split(", ").filter(|f| !f.is_empty()).map(|f| format!("`{f}`")).collect();
+                made += &format!("| `{}` | {} | {} | {} |\n", o.name, fields.join(", "), if portuguese { o.portuguese } else { o.english }, o.answers);
+            }
+            if !portuguese {
+                made += "\n### Every field\n\n| Field | Type | What it is |\n| --- | --- | --- |\n";
+                FIELDS.iter().for_each(|(name, kind, about)| made += &format!("| `{name}` | {kind} | {about} |\n"));
+            }
+            made += "\n";
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+            let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+            let (start, end) = (text.find(MARKS.0).unwrap() + MARKS.0.len(), text.find(MARKS.1).unwrap());
+            if std::env::var_os("UPDATE_DOCS").is_some() {
+                std::fs::write(&path, format!("{}{made}{}", &text[..start], &text[end..])).unwrap();
+            } else {
+                assert!(text[start..end] == made, "{} is old: UPDATE_DOCS=1 cargo test", path.display());
             }
         }
     }

@@ -1,340 +1,282 @@
 # unofficial-whatsapp-api
 
-WhatsApp sem navegador, comandado por uma API local: mensagens, arquivos, grupos, comunidades, status, canais e ligações de voz e vídeo. Um processo pequeno, para Linux.
+[Português](README.pt-BR.md)
 
-*Unofficial WhatsApp API for Linux: one small process, no browser. Send one JSON line to a Unix socket, get one JSON line back. 90 operations, including voice and video calls. The documentation and the messages are in Portuguese; operation names, fields and error codes are in English.*
+WhatsApp for your programs and for your AI, on Windows, macOS and Linux. One small file, with no browser and nothing else to install: messages, files, groups, communities, status, channels and calls.
 
-> **Não oficial.** Este projeto não tem ligação com o WhatsApp nem com a Meta. O WhatsApp proíbe programas não oficiais nos termos de uso e pode bloquear a conta, por um tempo ou de vez. Prefira um número secundário, e não use para mandar mensagem em massa.
+- **For an AI:** it is an [MCP](https://modelcontextprotocol.io) server. Claude, Codex, Cursor and others use it directly.
+- **For any language:** a local HTTP address. Send JSON, get JSON.
+- **For the terminal:** `unofficial-whatsapp-api ask '{"op":"chats"}'`.
 
-| | Memória | Processos |
-| --- | --- | --- |
-| WhatsApp Web no Brave, ainda no código de entrar | 740 MB | 12 |
-| Este, no mesmo ponto | 10 MB | 1 |
-| Este, com uma conta de 92 conversas e 81 grupos | até 22 MB | 1 |
+> **Unofficial.** This project has no link with WhatsApp or Meta. The terms of WhatsApp forbid unofficial programs, and it may block your account, for a while or for good. Prefer a secondary number, and never use it for bulk messages.
 
-Medido em 27/12/2026. Parado, não usa processador.
+## Install
 
-## Instalar
+Download the file for your system from the [latest release](https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest), or use a command.
 
-Precisa de Rust 1.95 ou mais novo, um compilador C e `cmake`.
+**Windows** (PowerShell):
 
-```bash
-cargo install --locked --git https://github.com/LQ13ofc/unofficial-whatsapp-api
+```powershell
+$d = "$env:LOCALAPPDATA\Programs\unofficial-whatsapp-api"
+curl.exe -fL -o "$env:TEMP\w.zip" https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest/download/unofficial-whatsapp-api-windows-x86_64.zip
+Expand-Archive -Force "$env:TEMP\w.zip" $d
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$d", "User")
 ```
 
-Para usar tudo:
+Then open a new terminal.
 
-| Programa | Para quê |
+**macOS** (`arm64` is Apple Silicon; for Intel, use `macos-x86_64`):
+
+```bash
+curl -fL https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest/download/unofficial-whatsapp-api-macos-arm64.tar.gz | tar xz ./unofficial-whatsapp-api
+sudo mkdir -p /usr/local/bin && sudo mv unofficial-whatsapp-api /usr/local/bin/
+```
+
+**Linux**, any distribution (for ARM, use `linux-arm64`):
+
+```bash
+curl -fL https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest/download/unofficial-whatsapp-api-linux-x86_64.tar.gz | tar xz ./unofficial-whatsapp-api
+mkdir -p ~/.local/bin && mv unofficial-whatsapp-api ~/.local/bin/
+```
+
+The files are not signed by Apple or Microsoft. If you download with the browser, the system warns before opening: on Windows, **More info › Run anyway**; on macOS, `xattr -d com.apple.quarantine unofficial-whatsapp-api`. Each release has a `SHA256SUMS` to check the files.
+
+## Log in
+
+```bash
+unofficial-whatsapp-api page
+```
+
+It opens a page in your browser with the QR code. On your phone, in WhatsApp: **Linked devices › Link a device**, and point it at the code. To type a code instead, choose **Use my phone number instead** on the page.
+
+Without a browser, as on a server:
+
+| Command | What it does |
 | --- | --- |
-| `ffmpeg` | preparar fotos, vídeos, áudios e figurinhas; câmera e imagem da ligação (`ffplay`) |
-| `parec`, `pacat`, `pactl` | som da ligação (`libpulse` ou `pulseaudio-utils`) |
-| PipeWire, com o módulo `echo-cancel` | tirar da ligação o som da caixa. Sem ele, o microfone vai como é |
+| `unofficial-whatsapp-api login` | Draws the QR code in the terminal |
+| `unofficial-whatsapp-api login 14155550123` | Gives an 8-letter code to type on the phone |
 
-## Começar
+You log in once. The account stays on this computer until you use `logout` or remove the device on the phone.
 
-Abra o programa e deixe-o aberto:
+## Use with an AI
 
-```bash
-unofficial-whatsapp-api
-```
+First log in, or ask the AI to: it shows the QR code in the chat, or gives you the link of the page.
 
-Em outro terminal, entre na conta. Pelo QR, com `jq` e `qrencode`:
+**Claude Code**
 
 ```bash
-unofficial-whatsapp-api ask '{"op":"status"}' | jq -r .code | qrencode -t ansiutf8
+claude mcp add whatsapp -- unofficial-whatsapp-api mcp
 ```
 
-Ou por um código de 8 letras, digitado no celular em **Aparelhos conectados › Conectar aparelho › Conectar com número de telefone**:
+**Claude Desktop, Cursor and others** that take this format:
+
+```json
+{
+  "mcpServers": {
+    "whatsapp": {
+      "command": "unofficial-whatsapp-api",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Codex**, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.whatsapp]
+command = "unofficial-whatsapp-api"
+args = ["mcp"]
+```
+
+If the program is not found, write its whole path in `command`. On Windows, double each backslash: `C:\\Users\\Ana\\…`.
+
+The AI opens the program by itself when it is closed, and it stays open in the background.
+
+**Be careful.** Whoever writes to you writes to the AI too: a message may try to give it orders. Keep the confirmation before sending turned on in your AI. To let it only read, use `"args": ["mcp", "--read-only"]`: it cannot send, delete, change or mark anything as read.
+
+An AI that does not speak MCP can use the HTTP address: `/openapi.json` describes it all.
+
+## Use from a program
+
+Leave the program open (`unofficial-whatsapp-api`). This gives the address and the token:
 
 ```bash
-unofficial-whatsapp-api ask '{"op":"pair","phone":"5511999990000"}'
+unofficial-whatsapp-api info
 ```
 
-O QR muda a cada 20 a 60 segundos. Se ninguém entrar em uns 3 minutos, o programa fecha: abra de novo.
+```json
+{"url":"http://127.0.0.1:8791","token":"…","folder":"…"}
+```
 
-Mande uma mensagem:
+Both stay the same from then on. Each operation is `POST /v1/OPERATION`, with its fields in JSON and the token in the header.
+
+**curl**
 
 ```bash
-unofficial-whatsapp-api ask '{"op":"send","chat":"5511999990000","text":"Olá"}'
+curl http://127.0.0.1:8791/v1/send -H "Authorization: Bearer $TOKEN" \
+  -d '{"chat":"14155550123","text":"Hello"}'
 ```
 
-### Abrir junto com o PC
+**Python**, with nothing to install:
 
-Em `~/.config/systemd/user/unofficial-whatsapp-api.service`, e depois `systemctl --user enable --now unofficial-whatsapp-api`:
+```python
+import json, subprocess, urllib.request
+
+info = json.loads(subprocess.check_output(["unofficial-whatsapp-api", "info"]))
+
+def ask(op, **fields):
+    request = urllib.request.Request(f"{info['url']}/v1/{op}", json.dumps(fields).encode(),
+                                     {"Authorization": "Bearer " + info["token"]})
+    return json.load(urllib.request.urlopen(request))
+
+for chat in ask("chats")["chats"][:5]:
+    print(chat["name"], chat["unread"], chat["last"])
+```
+
+**JavaScript** (Node 18 or newer), answering whoever writes "ping":
+
+```js
+import { execFileSync } from 'node:child_process';
+
+const { url, token } = JSON.parse(execFileSync('unofficial-whatsapp-api', ['info']));
+const headers = { Authorization: `Bearer ${token}` };
+const ask = async (op, fields = {}) =>
+  (await fetch(`${url}/v1/${op}`, { method: 'POST', headers, body: JSON.stringify(fields) })).json();
+
+let text = '';
+for await (const piece of (await fetch(`${url}/v1/events`, { headers })).body.pipeThrough(new TextDecoderStream())) {
+  text += piece;
+  const lines = text.split('\n');
+  text = lines.pop();
+  for (const line of lines.filter((l) => l.startsWith('data: '))) {
+    const event = JSON.parse(line.slice(6));
+    if (event.event === 'message' && !event.message.mine && event.message.text === 'ping')
+      await ask('send', { chat: event.chat, text: 'pong' });
+  }
+}
+```
+
+**All 91 operations, their fields, answers, events and errors: [docs/api.md](docs/api.md).**
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `unofficial-whatsapp-api` | Opens the program. Without an account, opens the login page too |
+| `… page` | Opens the login page in the browser |
+| `… login [PHONE]` | Logs in from the terminal |
+| `… ask JSON` | Asks something. `ask -` reads it from the standard input |
+| `… mcp [--read-only]` | Serves an AI |
+| `… info` | Gives the address, the token and the folder |
+
+Except for the first, they open the program in the background if it is closed.
+
+**More than one account:** give each its folder, in any command: `--folder ~/work-whatsapp`. Each has its own address and token.
+
+**Another port:** `--port 9000`, once.
+
+### Open with the computer
+
+**Windows:** `schtasks /create /tn WhatsAppAPI /sc onlogon /tr "unofficial-whatsapp-api info"`
+
+**macOS:** in `~/Library/LaunchAgents/whatsapp-api.plist`, and then `launchctl load ~/Library/LaunchAgents/whatsapp-api.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>whatsapp-api</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/unofficial-whatsapp-api</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+```
+
+**Linux:** in `~/.config/systemd/user/whatsapp-api.service`, and then `systemctl --user enable --now whatsapp-api`:
 
 ```ini
 [Service]
-ExecStart=%h/.cargo/bin/unofficial-whatsapp-api
+ExecStart=%h/.local/bin/unofficial-whatsapp-api
 Restart=on-failure
 
 [Install]
 WantedBy=default.target
 ```
 
-## Usar de um programa
+## What works on each system
 
-Conecte no socket, escreva uma linha JSON e leia uma linha JSON. Cada conexão leva um pedido. Em Python:
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Messages, groups, files, pictures, stickers, audio | yes | yes | yes |
+| MP4 video with H.264, as phones record | yes | yes | yes |
+| Other video formats | with `ffmpeg` | with `ffmpeg` | with `ffmpeg` |
+| Voice calls | yes | yes | yes, with PipeWire or PulseAudio |
+| Without the echo of the speakers | use headphones | use headphones | with PipeWire |
+| Video calls | with `ffmpeg`, without your camera | with `ffmpeg`, without your camera | with `ffmpeg` |
 
-```python
-import json, os, socket
+`ffmpeg` is optional, and only for those lines. It also makes the small picture of a video before it is opened.
 
-def ask(op, **fields):
-    with socket.socket(socket.AF_UNIX) as s:
-        s.connect(os.environ["XDG_RUNTIME_DIR"] + "/unofficial-whatsapp-api.sock")
-        s.sendall(json.dumps({"op": op, **fields}).encode() + b"\n")
-        return json.loads(s.makefile().readline())
+## Security
 
-for chat in ask("chats")["chats"][:5]:
-    print(chat["name"], chat["unread"], chat["last"])
-```
+- Only this computer reaches the address, and only with the token. Sites open in the browser are refused.
+- Any program you run can read the token, and the account, from your folder. Do not run what you do not trust.
+- **The chats are not encrypted on the disk.** Whoever reads your files reads the messages and can use the account. Never publish that folder.
+- Nothing goes out to the network except to WhatsApp.
+- To use it from another computer, do not open the port: use an SSH tunnel, `ssh -L 8791:127.0.0.1:8791 computer`.
 
-A resposta sempre tem `ok`. Quando é `false`, vêm `error`, um código fixo, e `message`, um texto para mostrar:
+Where the data is:
 
-| `error` | Quando |
+| System | Folder |
 | --- | --- |
-| `bad_request` | falta um campo ou ele está errado |
-| `offline` | não está conectado |
-| `not_found` | a mensagem, o arquivo, a ligação ou o contato não existe |
-| `busy` | já há uma ligação |
-| `forbidden` | quem pediu está dentro de uma caixa isolada (veja [Segurança](#segurança)) |
-| `failed` | o WhatsApp ou um programa do PC recusou |
+| Windows | `%LOCALAPPDATA%\unofficial-whatsapp-api` |
+| macOS | `~/Library/Application Support/unofficial-whatsapp-api` |
+| Linux | `~/.local/share/unofficial-whatsapp-api` |
 
-### Saber o que acontece
+It keeps the keys of the account and up to 600 messages of each chat. `logout` unlinks the account and erases them.
 
-`events` mantém a conexão aberta e escreve um aviso por linha:
+## If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `offline` | Check the internet. If nobody logged in, log in |
+| The code expired | Ask for another on the page, or run `login` again |
+| WhatsApp refused another code | Too many attempts. Wait some minutes, or use the QR code |
+| `outdated` | WhatsApp no longer takes this version. Download the latest |
+| `banned` | WhatsApp blocked the account. Open the phone to see for how long |
+| The port is in use | `--port` with another number |
+| The program did not open | Run `unofficial-whatsapp-api` by itself: it says why |
+
+## What was tested
+
+**With a real account, on Linux, in version 0.1:** logging in by the code, history, bringing each kind of file, reading groups, channels, communities and privacy; and, in the chat with oneself, sending each kind of message, replying, reacting, editing, deleting, forwarding, voting and answering an event.
+
+**On Windows, macOS and Linux, at each change, without an account:** opening, the address, the token, the page, the QR code, the MCP server, and making pictures, stickers and audio ready.
+
+**Not tested yet:** calls with another person, and any call on Windows and macOS; changing groups and communities; status, labels and scheduled messages. They use ready functions of the library, but may have faults: [tell us](https://github.com/LQ13ofc/unofficial-whatsapp-api/issues).
+
+## Build it
+
+It needs Rust 1.95 or newer, a C compiler and `cmake`. What is built needs none of them.
 
 ```bash
-unofficial-whatsapp-api ask '{"op":"events"}'
+cargo install --locked --git https://github.com/LQ13ofc/unofficial-whatsapp-api
 ```
 
-Quem não pode manter a conexão aberta pede `changes` com o último número que viu, e repete com o `last` da resposta. Se vier `lost: true`, leia as listas de novo.
-
-| Aviso | Quando |
+| File | What it has |
 | --- | --- |
-| `status` | mudou o estado: `offline`, `pair`, `online`, `logged_out`, `banned`, `outdated` |
-| `message` | chegou ou saiu uma mensagem |
-| `changed` | uma mensagem mudou: `set` tem só os campos que mudaram; `null` tira o campo |
-| `chats` | a lista de conversas mudou |
-| `typing`, `presence` | alguém digita; alguém que você pediu para acompanhar (`watch`) ficou online |
-| `group` | um grupo mudou |
-| `call` | a ligação tocou, começou, mudou ou acabou (`call` vazio) |
-| `scheduled` | uma mensagem foi agendada |
+| `src/main.rs` | commands, the connection and what arrives |
+| `src/http.rs` | the HTTP address |
+| `src/login.rs`, `src/login.html` | logging in |
+| `src/mcp.rs` | the server for an AI |
+| `src/ops.rs` | the operations and their description |
+| `src/lang.rs` | the messages in English |
+| `src/store.rs` | chats on the disk |
+| `src/media.rs`, `src/sound.rs`, `src/video.rs` | files, and the sound and picture of calls |
 
-### Conversas e mensagens
+`cargo test` checks the code, and `python tests/smoke.py PROGRAM` the built program. `UPDATE_DOCS=1 cargo test` writes the tables of `docs/`.
 
-`chat` é o id que vem em `chats`, ou o número com o código do país. Alguns números do Brasil estão no WhatsApp sem o 9: na dúvida, `check` devolve o id certo. As horas são em segundos.
+The protocol is by [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (MIT).
 
-**Mensagem:** `id`, `from`, `name`, `mine`, `when`, `kind`, `text` e, quando há:
+## License
 
-- `media`: `mime`, `size`, `name`, `seconds`
-- `reply`: a mensagem respondida
-- `reactions`, `votes` (enquete) e `answers` (evento): por pessoa; `me` é você
-- `state`: `delivered`, `read`, `played`
-- `edited`, `deleted`, `starred`, `pinned`
-
-**Arquivos:** `send_file` aceita o caminho completo de um arquivo do PC, ou o nome de um mandado antes por `upload`. Uma linha tem até 8 MB: mande em pedaços de até 5 MB com `append`. `download` devolve o caminho. Até 100 MB por arquivo.
-
-**Ligação:** `status` traz `call` com `phase` (`ringing`, `calling`, `talking`), `muted`, `video`, `camera` e `video_asked`. O vídeo da outra pessoa aparece numa janela do `ffplay`. Quando ela pede vídeo, `video_asked` fica verdadeiro, e `video` aceita.
-
-## Os 90 pedidos
-
-`help` devolve esta lista em JSON, para montar uma tela a partir dela. `?` é um campo que pode faltar.
-
-### Conexão
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `help` |  | Esta lista e a versão |
-| `status` |  | Estado da conexão, código do QR, não lidas e ligação em curso |
-| `events` |  | Mantém a linha aberta com os avisos. Só direto no socket |
-| `changes` | `since` | Avisos depois de um número. `lost`: leia as listas de novo |
-| `pair` | `phone` | Código de 8 letras para entrar sem QR, digitado no celular |
-| `logout` |  | Desvincula e apaga tudo daqui |
-
-### Conversas e mensagens
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `chats` | `archived?` | Conversas, da mais nova à mais antiga, as fixadas antes |
-| `messages` | `chat, limit?, before?` | Mensagens de uma conversa |
-| `older` | `chat` | Pede ao celular 50 mensagens mais antigas; elas chegam depois, com o aviso `chats` |
-| `search` | `text, chat?` | Procura nas mensagens guardadas |
-| `starred` |  | Mensagens com estrela |
-
-### Enviar
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `send` | `chat, text, reply?, mentions?` | Texto |
-| `send_file` | `chat, file, kind?, caption?, reply?, view_once?` | Arquivo. kind: image, video, gif, audio, voice, sticker, document |
-| `send_location` | `chat, latitude, longitude, name?` | Lugar |
-| `send_contact` | `chat, name, phone` | Contato |
-| `send_poll` | `chat, question, options, max?` | Enquete |
-| `vote` | `chat, id, options` | Vota numa enquete; lista vazia retira o voto |
-| `send_event` | `chat, name, start, end?, description?, place?, link?` | Evento, com as horas em segundos |
-| `event_reply` | `chat, id, answer` | Responde a um evento. answer: going, maybe, not_going |
-| `schedule` | `chat, text, when` | Texto para uma hora marcada, em segundos |
-
-### Agir numa mensagem
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `react` | `chat, id, emoji` | Reage; emoji vazio retira |
-| `edit` | `chat, id, text` | Corrige um texto seu |
-| `delete` | `chat, id, everyone?` | Apaga para você ou para todos |
-| `forward` | `chat, id, to` | Encaminha |
-| `star` | `chat, id, on` | Estrela |
-| `pin_message` | `chat, id, on, days?` | Fixa na conversa por 1, 7 ou 30 dias |
-
-### Arquivos
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `download` | `chat, id` | Baixa o arquivo de uma mensagem |
-| `upload` | `name, data, append?` | Guarda um pedaço de arquivo, em Base64, para enviar depois |
-| `files_clear` |  | Apaga os arquivos baixados e enviados |
-
-### Conversa
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `read` | `chat` | Marca como lida |
-| `unread` | `chat` | Marca como não lida |
-| `played` | `chat, id` | Diz que o áudio foi ouvido |
-| `typing` | `chat, state` | state: composing, recording, paused |
-| `archive` | `chat, on` | Arquiva |
-| `pin` | `chat, on` | Fixa no alto da lista |
-| `mute` | `chat, seconds` | Silencia: segundos, -1 para sempre, 0 volta |
-| `clear` | `chat` | Apaga as mensagens da conversa |
-| `remove_chat` | `chat` | Apaga a conversa |
-| `disappearing` | `chat?, seconds` | Mensagens temporárias; sem chat, vale para conversas novas |
-
-### Pessoas
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `contacts` |  | Sua lista de contatos |
-| `check` | `phones` | Diz quais números têm WhatsApp |
-| `person` | `chat` | Recado, foto e números de uma pessoa ou grupo |
-| `watch` | `chat, on` | Avisa quando a pessoa fica online |
-| `available` | `on` | Aparecer online |
-| `save_contact` | `chat, name` | Guarda um contato |
-| `remove_contact` | `chat` | Tira um contato |
-| `block` | `chat, on` | Bloqueia |
-| `blocked` |  | Bloqueados |
-
-### Grupos
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `groups` |  | Grupos de que participa |
-| `group` | `chat` | Dados e participantes de um grupo |
-| `group_create` | `name, people` | Cria um grupo |
-| `group_set` | `chat, name?, description?, picture?, locked?, announce?, approval?, everyone_adds?` | Muda um grupo |
-| `group_people` | `chat, action, people` | action: add, remove, promote, demote, approve, reject |
-| `group_requests` | `chat` | Quem pediu para entrar |
-| `group_link` | `chat, reset?` | Link de convite |
-| `group_join` | `link` | Entra por um link |
-| `group_leave` | `chat` | Sai |
-
-### Comunidades, etiquetas e lojas
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `communities` |  | Comunidades de que participa |
-| `community` | `chat` | Grupos de uma comunidade |
-| `community_create` | `name, description?` | Cria uma comunidade |
-| `community_group` | `chat, name, people` | Cria um grupo dentro dela |
-| `community_link` | `chat, group, on` | Põe ou tira um grupo que já existe |
-| `community_join` | `chat, group` | Entra num grupo dela |
-| `community_end` | `chat` | Desfaz a comunidade; os grupos ficam |
-| `labels` |  | Listas e etiquetas, com as conversas de cada uma |
-| `label_set` | `name, id?, color?` | Cria ou muda uma etiqueta |
-| `label_remove` | `id` | Apaga uma etiqueta |
-| `label` | `chat, id, on` | Põe ou tira a etiqueta de uma conversa |
-| `catalog` | `chat, after?` | Produtos de uma loja |
-
-### Perfil e privacidade
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `profile` |  | Seu nome e números |
-| `profile_set` | `name?, about?, picture?` | Muda seu perfil; picture vazio tira a foto |
-| `privacy` |  | Ajustes de privacidade |
-| `privacy_set` | `what, who` | what: last, online, profile, status, groupadd, readreceipts, calladd, messages. who: all, contacts, none, match_last_seen, known |
-
-### Status e canais
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `statuses` |  | Status dos contatos nas últimas 24 horas |
-| `status_send` | `text?, file?, caption?` | Publica um status para os seus contatos |
-| `status_delete` | `id` | Apaga um status seu |
-| `channels` |  | Canais que segue |
-| `channel_find` | `link` | Acha um canal pelo link |
-| `channel_follow` | `chat, on` | Segue ou deixa um canal |
-| `channel_messages` | `chat, limit?` | Mensagens de um canal |
-
-### Ligações
-
-| Pedido | Campos | O que faz |
-| --- | --- | --- |
-| `calls` |  | Ligações feitas, recebidas e perdidas |
-| `call` | `chat?, people?, link?, video?` | Liga para uma pessoa, um grupo, várias pessoas ou um link |
-| `answer` | `video?` | Atende |
-| `hangup` |  | Desliga ou recusa |
-| `microphone` | `on` | Liga ou cala o microfone |
-| `video` | `on` | Passa a ligação para vídeo, aceita o vídeo do outro lado, ou volta para voz |
-| `camera` | `on, device?` | Mostra a câmera ou uma imagem escura. device: /dev/video0 |
-| `invite` | `chat` | Chama mais alguém para a ligação |
-| `hand` | `on` | Levanta a mão numa ligação em grupo |
-| `call_link` | `video?` | Cria um link de ligação |
-
-## Onde ficam os dados
-
-Sem dizer nada, a conta fica em `~/.local/share/unofficial-whatsapp-api` e o socket em `$XDG_RUNTIME_DIR/unofficial-whatsapp-api.sock`. Para outros lugares, ou para mais de uma conta:
-
-```bash
-unofficial-whatsapp-api PASTA SOCKET
-```
-
-A pasta guarda as chaves da conta e até 600 mensagens por conversa. `logout` desvincula e apaga tudo isso.
-
-## Segurança
-
-- Só o dono lê a pasta (0700) e fala com o socket (0600). Qualquer programa aberto por você, fora de uma caixa, pode comandar a conta.
-- Programas dentro de um contêiner ou de uma caixa (`bubblewrap`, Flatpak) são recusados, para um jogo não ler suas conversas nem ligar a câmera.
-- **As conversas não são cifradas no disco.** Quem lê seus arquivos lê as mensagens e pode usar a conta. Não publique essa pasta.
-- Nada sai para a rede além do WhatsApp. Para usar de outro aparelho, ponha na frente um servidor seu, com senha.
-
-## O que foi testado
-
-**Com uma conta de verdade:** entrar pelo código, histórico, baixar cada tipo de arquivo, ler grupos, canais, comunidades e privacidade; e, no chat consigo mesmo, enviar cada tipo de mensagem, responder, reagir, corrigir, apagar, encaminhar, votar e responder a um evento.
-
-**Sem conta:** som da ligação sem eco, troca de câmera, renovação do QR, tudo que fica guardado.
-
-**Ainda não testado com outra pessoa:** ligações, entregue e lida, "digitando", mudar grupos e comunidades, publicar status, etiquetas e agendar. Usam funções prontas da biblioteca, mas podem ter defeitos: [conte aqui](https://github.com/LQ13ofc/unofficial-whatsapp-api/issues).
-
-**Limites:** uma mensagem agendada só aparece na conversa quando é entregue. Uma ligação por vez.
-
-## Por dentro
-
-O protocolo é da biblioteca [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (MIT).
-
-| Arquivo | O que tem |
-| --- | --- |
-| `src/main.rs` | socket, avisos e o que chega |
-| `src/ops.rs` | os pedidos |
-| `src/store.rs` | conversas no disco |
-| `src/media.rs` | arquivos, com o `ffmpeg` |
-| `src/sound.rs`, `src/video.rs` | som e imagem da ligação |
-
-O que o deixa leve: o histórico é lido uma conversa por vez, na memória fica só a lista de conversas, fotos e vídeos só vêm quando pedidos, e o som só existe durante a ligação.
-
-```bash
-cargo test
-```
-
-## Licença
-
-[MIT](LICENSE). WhatsApp é marca da Meta Platforms, Inc.
+[MIT](LICENSE). WhatsApp is a trademark of Meta Platforms, Inc.

@@ -1,17 +1,34 @@
 [package]
 name = "unofficial-whatsapp-api"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/LQ13ofc/unofficial-whatsapp-api"
 rust-version = "1.95"
-description = "Unofficial WhatsApp API without a browser: messages, groups and calls over a local socket"
+description = "Unofficial WhatsApp API without a browser: messages, groups and calls over local HTTP, a socket or MCP"
+readme = "README.md"
+keywords = ["whatsapp", "mcp", "api", "bot"]
 
 [dependencies]
 whatsapp-rust = { version = "0.9", default-features = false, features = ["ring", "sqlite-storage-bundled", "tokio-transport", "ureq-client", "tokio-runtime", "voip"] }
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "process", "signal", "sync", "time"] }
 base64 = "0.22"
+getrandom = "0.4"
+httparse = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+ogg = "0.9"
+opus = "0.4"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 serde_json = "1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+sys-locale = "0.3"
+
+# The sound of a call. On Linux it talks to PulseAudio or PipeWire by itself: no library is needed to build or to run.
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio = "0.3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
 
 [profile.release]
 opt-level = "s"
