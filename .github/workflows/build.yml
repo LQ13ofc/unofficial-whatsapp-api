@@ -19,6 +19,7 @@ jobs:
           - { os: macos-15, target: x86_64-apple-darwin, name: macos-x86_64 }
           - { os: windows-2022, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       # Nothing has to be installed on the PC that runs it.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -40,6 +41,7 @@ jobs:
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Use what was built
+        timeout-minutes: 5
         run: |
           own=target/${{ matrix.target }}/release/unofficial-whatsapp-api
           if [ "$RUNNER_OS" = Windows ]; then own=$own.exe; python tests/smoke.py $own; else python3 tests/smoke.py $own; fi

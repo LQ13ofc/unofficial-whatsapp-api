@@ -885,7 +885,11 @@ fn running(folder: &Path) -> Result<http::Door, String> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x0000_0200);
+    {
+        // No window, and not ended by the Ctrl+C of this one.
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | 0x0000_0200);
+        keep_own_output();
+    }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(100));
@@ -897,6 +901,21 @@ fn running(folder: &Path) -> Result<http::Door, String> {
         }
     }
     Err(format!("the program did not open: run {} by itself to see why", env!("CARGO_PKG_NAME")))
+}
+
+/// On Windows a new program also gets the output of this one, and who reads it would wait for both to end.
+#[cfg(windows)]
+fn keep_own_output() {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+    const INHERIT: u32 = 1;
+    for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        // SAFETY: only takes a mark off a handle of this program; one that is not valid is refused.
+        unsafe { SetHandleInformation(handle, INHERIT, 0) };
+    }
 }
 
 fn browse(url: &str) -> bool {
