@@ -40,16 +40,26 @@ jobs:
           key: ${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo test --locked --target ${{ matrix.target }} --features ffmpeg,ffplay
-      # Two files for each system: the pure program, and the one that uses the ffmpeg and ffplay of the PC.
-      - name: Build both and use what was built
+      # Three files for each system: the pure program, the one that uses the ffmpeg and ffplay of the PC, and the one
+      # that carries them inside.
+      - name: Bring the ffmpeg and ffplay that go inside
+        timeout-minutes: 10
+        run: ./tools-inside.sh "$PWD/inside" ${{ matrix.name }}
+      - name: Build the three and use what was built
         timeout-minutes: 30
         run: |
-          for extra in "" -ffmpeg; do
+          exe=; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          for extra in "" -ffmpeg -full; do
+            if [ "$extra" = -full ]; then
+              export EMBED_FFMPEG="$PWD/inside/ffmpeg$exe" EMBED_FFPLAY="$PWD/inside/ffplay$exe"
+              cargo test --locked --target ${{ matrix.target }} --features ffmpeg,ffplay what_is_carried
+            fi
             cargo build --release --locked --target ${{ matrix.target }} ${extra:+--features ffmpeg,ffplay}
             own=target/${{ matrix.target }}/release/unofficial-whatsapp-api
             if [ "$RUNNER_OS" = Windows ]; then own=$own.exe; python tests/smoke.py $own; else python3 tests/smoke.py $own; fi
             if [ "$RUNNER_OS" = Linux ]; then ! ldd $own 2>&1 | grep "=>"; fi
             rm -rf out && mkdir out && cp $own README.md README.pt-BR.md LICENSE out/ && cp -r docs out/
+            if [ "$extra" = -full ]; then cp inside/FFMPEG-LICENSE.txt out/; fi
             name=unofficial-whatsapp-api-${{ matrix.name }}$extra
             if [ "$RUNNER_OS" = Windows ]; then 7z a $name.zip ./out/*; else tar -C out -czf $name.tar.gz .; fi
           done

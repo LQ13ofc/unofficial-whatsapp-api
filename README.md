@@ -20,7 +20,13 @@ There are 91 operations: messages, files, groups, communities, status, channels,
 
 [Latest release](https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest), for `windows-x86_64`, `macos-arm64`, `macos-x86_64`, `linux-x86_64` and `linux-arm64`. Unpack it and use it.
 
-Each system has two files: the **pure** one, that needs nothing, and the **`-ffmpeg`** one, that uses the `ffmpeg` and `ffplay` installed in the PC. To carry both inside the program, see [Build it](#build-it).
+Each system has three files:
+
+| File | `ffmpeg` and `ffplay` |
+| --- | --- |
+| pure | not used |
+| `-ffmpeg` | uses the ones installed in the PC |
+| `-full` | carried inside (much larger; they are GPL, see `FFMPEG-LICENSE.txt`) |
 
 The file is not signed. If Windows warns: **More info › Run anyway**. On macOS: `xattr -d com.apple.quarantine unofficial-whatsapp-api`.
 

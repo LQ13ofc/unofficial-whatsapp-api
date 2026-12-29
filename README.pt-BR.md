@@ -20,9 +20,15 @@ São 91 pedidos: mensagens, arquivos, grupos, comunidades, status, canais, perfi
 
 [Última versão](https://github.com/LQ13ofc/unofficial-whatsapp-api/releases/latest), para `windows-x86_64`, `macos-arm64`, `macos-x86_64`, `linux-x86_64` e `linux-arm64`. Descompacte e use.
 
-Cada sistema tem dois arquivos: o **puro**, que não precisa de nada, e o **`-ffmpeg`**, que usa o `ffmpeg` e o `ffplay` instalados no PC. Para levar os dois dentro do programa, veja [Compilar](#compilar).
+Cada sistema tem três arquivos:
 
-O arquivo não é assinado. Se o Windows avisar: **Mais informações › Executar assim mesmo**. No macOS: `xattr -d com.apple.quarantine unofficial-whatsapp-api`.
+| Arquivo | `ffmpeg` e `ffplay` |
+| --- | --- |
+| puro | não usa |
+| `-ffmpeg` | usa os instalados no PC |
+| `-full` | já vêm dentro (é bem maior; eles são GPL, ver `FFMPEG-LICENSE.txt`) |
+
+Os arquivos não são assinados. Se o Windows avisar: **Mais informações › Executar assim mesmo**. No macOS: `xattr -d com.apple.quarantine unofficial-whatsapp-api`.
 
 ## Comandos
 

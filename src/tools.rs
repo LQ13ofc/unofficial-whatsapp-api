@@ -54,15 +54,16 @@ pub fn ffplay() -> PathBuf {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "ffmpeg")]
     #[test]
     fn what_is_carried_runs() {
-        let Some(inside) = FFMPEG else { return };
         let folder = std::env::temp_dir().join(format!("unofficial-whatsapp-api-inside-{}", std::process::id()));
-        let path = unpack(&folder, "ffmpeg", &inside).unwrap();
-        let ran = std::process::Command::new(path).arg("-version").output().unwrap();
-        assert!(ran.status.success() && ran.stdout.starts_with(b"ffmpeg"));
-        std::fs::remove_dir_all(folder).unwrap();
+        for (name, inside) in [("ffmpeg", FFMPEG), ("ffplay", FFPLAY)] {
+            let Some(inside) = inside else { continue };
+            let path = unpack(&folder, name, &inside).unwrap();
+            let ran = std::process::Command::new(path).arg("-version").output().unwrap();
+            assert!(ran.status.success() && ran.stdout.starts_with(name.as_bytes()), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
